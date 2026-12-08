@@ -67,7 +67,7 @@ const DOM = {
     const container = DOM.$('#toast-container');
     const toast = DOM.create('div', {
       className: `toast toast-${type}`
-    }, message);
+    }, [String(message)]);
     container.appendChild(toast);
     setTimeout(() => {
       toast.style.opacity = '0';
@@ -105,9 +105,8 @@ const DOM = {
    * @returns {string}
    */
   escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    return String(str).replace(/[&<>"']/g, char => entities[char]);
   },
 
   /**
@@ -137,9 +136,30 @@ const DOM = {
     }).join('\n');
     return `<div class="code-block">
       <span class="code-lang">${lang}</span>
-      <button class="code-copy" onclick="navigator.clipboard.writeText(this.parentElement.querySelector('pre').textContent)">复制</button>
+      <button class="code-copy" onclick="DOM.copyCode(this)">复制</button>
       <pre><code>${lines}</code></pre>
     </div>`;
+  },
+
+  async copyCode(button) {
+    const lines = DOM.$$('.code-line', button.parentElement);
+    const code = lines.map(line => line.textContent.slice(line.firstElementChild.textContent.length)).join('\n');
+    try {
+      if (!navigator.clipboard) throw new Error('剪贴板不可用');
+      await navigator.clipboard.writeText(code);
+    } catch {
+      const input = DOM.create('textarea', { style: { position: 'fixed', opacity: '0' } });
+      input.value = code;
+      document.body.appendChild(input);
+      input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+      if (!copied) {
+        DOM.toast('无法访问剪贴板，请手动复制代码', 'warning');
+        return;
+      }
+    }
+    DOM.toast('已复制代码', 'success');
   },
 
   /**

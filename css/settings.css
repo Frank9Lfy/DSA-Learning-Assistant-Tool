@@ -80,7 +80,10 @@
 }
 
 .set-switch input {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
 }
 
 .set-slider-ui {
@@ -104,6 +107,11 @@
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
   transition: left 0.2s;
+}
+
+.set-switch input:focus-visible + .set-slider-ui {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 3px;
 }
 
 .set-switch input:checked + .set-slider-ui {

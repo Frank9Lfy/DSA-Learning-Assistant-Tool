@@ -9,12 +9,13 @@
      一键「使用」（直接替换编辑器内容，草稿自动持久化）或「复制」，
      可跳转对应知识点。
    - 编辑器草稿（代码 + 当前题目）持久化到 localStorage，重开页面自动恢复。
-   - 换题 / 使用模板均直接覆盖编辑器，不再弹确认框。
+   - 换题或载入模板前保护当前已修改的草稿。
    ======================================== */
 
 const JudgeView = (() => {
   let initialized = false;
   let currentProblem = null;
+  let loadedCode = '';
 
   // 模板库弹窗的筛选状态（弹窗关闭后保留，便于反复打开）
   let tplSearch = '';
@@ -23,7 +24,7 @@ const JudgeView = (() => {
 
   // ─── Initialization ──────────────────────────────────────
 
-  function init() {
+  function init(requestedProblemId) {
     if (initialized) return;
     initialized = true;
 
@@ -39,10 +40,13 @@ const JudgeView = (() => {
     // 恢复上次会话的编辑器草稿（设置允许时）
     const restored = restoreJudgeState();
 
-    if (!restored) {
+    if (restored) {
+      if (requestedProblemId) loadProblem(requestedProblemId, { silent: true });
+    } else {
       // 无草稿：加载第一道题（或默认空骨架）
       if (typeof JUDGE_PROBLEMS !== 'undefined' && JUDGE_PROBLEMS.length > 0) {
-        loadProblem(JUDGE_PROBLEMS[0].id, { silent: true });
+        const requested = JUDGE_PROBLEMS.find(p => String(p.id) === requestedProblemId);
+        loadProblem((requested || JUDGE_PROBLEMS[0]).id, { silent: true });
       } else {
         CodeEditor.setCode(`#include <iostream>
 using namespace std;
@@ -87,15 +91,12 @@ int main() {
   function restoreJudgeState() {
     if (!Archive.getSettings().restoreJudge) return false;
     const state = Storage.get(APP_CONSTANTS.STORAGE_KEYS.JUDGE_STATE, null);
-    if (!state || !state.code) return false;
+    if (!state || typeof state.code !== 'string') return false;
 
-    if (state.problemId && typeof JUDGE_PROBLEMS !== 'undefined') {
-      const problem = JUDGE_PROBLEMS.find(p => p.id === state.problemId || p.id === Number(state.problemId));
-      if (problem) {
-        loadProblem(problem.id, { silent: true });
-      }
-    }
+    const problem = JUDGE_PROBLEMS.find(p => String(p.id) === String(state.problemId)) || JUDGE_PROBLEMS[0];
+    if (problem) loadProblem(problem.id, { silent: true });
     CodeEditor.setCode(state.code);
+    persistJudgeState();
     DOM.toast('已恢复上次的代码草稿', 'info');
     return true;
   }
@@ -165,22 +166,16 @@ int main() {
 
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      if (Router.current() !== APP_CONSTANTS.ROUTES.CODE_JUDGE || !(e.ctrlKey || e.metaKey)) return;
+      if (e.key === 'Enter') {
         e.preventDefault();
-        runCode();
-      }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
-        e.preventDefault();
-        submitCode();
+        if (e.shiftKey) submitCode();
+        else runCode();
       }
       // Ctrl/Cmd + T：快速打开模板库（编辑器未聚焦时）
-      if ((e.ctrlKey || e.metaKey) && (e.key === 't' || e.key === 'T') &&
-          !e.target.closest('.CodeMirror')) {
-        const judgeView = DOM.$('#view-code-judge');
-        if (judgeView && judgeView.classList.contains('active')) {
-          e.preventDefault();
-          openTemplateLibrary();
-        }
+      if ((e.key === 't' || e.key === 'T') && !e.target.closest?.('.CodeMirror')) {
+        e.preventDefault();
+        openTemplateLibrary();
       }
     });
   }
@@ -188,6 +183,7 @@ int main() {
   // ─── Template Library ────────────────────────────────────
 
   function openTemplateLibrary() {
+    if (Store.get('codeJudge.isRunning')) return;
     if (typeof CODE_TEMPLATES === 'undefined' || CODE_TEMPLATES.all.length === 0) {
       DOM.toast('模板库数据未加载', 'error');
       return;
@@ -227,7 +223,7 @@ int main() {
           </div>
           <p class="tpl-lib-hint text-sm text-muted">
             💡 类 / 算法模板多数不含 <code>main()</code>，直接「运行」会链接失败——评测题请先选择题目，
-            或搭配「起步骨架」分类中的 main 模板使用。「使用」会替换编辑器全部内容（当前代码已自动存为草稿，可在设置板块找回）。
+            或搭配「起步骨架」里的 main 模板使用。「使用」会替换编辑器内容，有改动时会先确认。
           </p>
         </div>
         <div class="tpl-lib-list" id="tpl-lib-list">${renderTemplateItems()}</div>
@@ -317,9 +313,16 @@ int main() {
     }
   }
 
-  /** 使用模板：直接替换编辑器内容 */
+  function canReplaceCode() {
+    const current = CodeEditor.getCode();
+    return !Store.get('codeJudge.isRunning') && (!current.trim() || current === loadedCode
+      || confirm('替换编辑器中的代码？当前编辑的内容会被覆盖。'));
+  }
+
   function useTemplate(t) {
+    if (!canReplaceCode()) return;
     CodeEditor.setCode(t.code);
+    loadedCode = t.code;
     persistJudgeState();
     DOM.hideModal();
     DOM.toast(`已载入模板：${t.title}`, 'success');
@@ -341,7 +344,12 @@ int main() {
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    try { document.execCommand('copy'); done(); } catch (e) { DOM.toast('复制失败，请手动选择代码', 'error'); }
+    try {
+      if (document.execCommand('copy')) done();
+      else DOM.toast('复制失败，请手动选择代码', 'error');
+    } catch {
+      DOM.toast('复制失败，请手动选择代码', 'error');
+    }
     ta.remove();
   }
 
@@ -356,13 +364,17 @@ int main() {
       return;
     }
 
+    const select = DOM.$('#judge-problem');
+    if (currentProblem?.id === problem.id || !canReplaceCode()) {
+      if (select && currentProblem) select.value = currentProblem.id;
+      return;
+    }
     currentProblem = problem;
+    if (select) select.value = problem.id;
     Store.set('codeJudge.currentProblem', problem.id);
 
-    // Set template code（直接覆盖编辑器；用户草稿已自动持久化，可从设置板块找回）
-    if (problem.template) {
-      CodeEditor.setCode(problem.template);
-    }
+    loadedCode = problem.template || '';
+    CodeEditor.setCode(loadedCode);
 
     // Render problem description
     renderProblemDescription(problem);
@@ -419,6 +431,7 @@ int main() {
   // ─── Run Code ────────────────────────────────────────────
 
   async function runCode() {
+    if (Store.get('codeJudge.isRunning')) return;
     const code = CodeEditor.getCode();
     const stdinEl = DOM.$('#judge-stdin');
     const stdin = stdinEl ? stdinEl.value : '';
@@ -432,7 +445,7 @@ int main() {
 
     try {
       const startTime = performance.now();
-      const result = await CodeExecutor.execute(code, stdin, 'cpp');
+      const result = await CodeExecutor.executeWithTimeout(code, stdin);
       const elapsed = performance.now() - startTime;
 
       renderOutput(result, elapsed);
@@ -454,6 +467,7 @@ int main() {
   // ─── Submit Code (Run All Tests) ─────────────────────────
 
   async function submitCode() {
+    if (Store.get('codeJudge.isRunning')) return;
     const code = CodeEditor.getCode();
 
     if (!code.trim()) {
@@ -534,7 +548,7 @@ int main() {
       html += `
         <div class="judge-result-header judge-result-warning">
           <span class="result-icon">⚡</span>
-          <span class="result-title">运行结束 (exit code: ${result.code})</span>
+          <span class="result-title">${result.signal === 'TIMEOUT' ? '程序运行超时' : `运行结束 (exit code: ${result.code})`}</span>
           <span class="result-time">${elapsed ? formatTime(elapsed) : ''}</span>
         </div>
       `;
@@ -703,6 +717,8 @@ int main() {
 
     const runBtn = DOM.$('#judge-run');
     const submitBtn = DOM.$('#judge-submit');
+    DOM.$('#judge-problem').disabled = isRunning;
+    DOM.$('#judge-templates').disabled = isRunning;
 
     if (runBtn) {
       runBtn.disabled = isRunning;
@@ -736,18 +752,14 @@ int main() {
     if (typeof CODE_TEMPLATES !== 'undefined') {
       const t = CODE_TEMPLATES.getById('tpl-ex-' + exampleId) || CODE_TEMPLATES.getById(exampleId);
       if (t) {
-        CodeEditor.setCode(t.code);
-        persistJudgeState();
-        DOM.toast('已载入代码模板', 'info');
+        useTemplate(t);
         return;
       }
     }
     if (typeof CODE_EXAMPLES !== 'undefined' && CODE_EXAMPLES[exampleId]) {
       const example = CODE_EXAMPLES[exampleId];
-      const code = typeof example === 'object' ? (example.code || example) : example;
-      CodeEditor.setCode(code);
-      persistJudgeState();
-      DOM.toast('已载入代码模板', 'info');
+      const code = typeof example === 'object' ? example.code : example;
+      useTemplate({ title: example.title || exampleId, code });
       return;
     }
     DOM.toast('示例未找到', 'error');

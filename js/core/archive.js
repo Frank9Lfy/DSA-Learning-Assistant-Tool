@@ -27,7 +27,7 @@ const Archive = (() => {
     'dsa-lesson-progress-v1',           // 交互教学进度（lessonPlayer.js）
     K.QUIZ_HISTORY,                     // 测验历史
     K.MISTAKE_BOOK,                     // 错题本
-    'dsa-mistake-custom-questions',     // 错题本自定义题目（mistakeEngine.js）
+    K.MISTAKE_CUSTOM_QUESTIONS,
     K.BOOKMARKS,                        // 资源收藏
     K.LAST_ROUTE,                       // 上次浏览位置
     K.JUDGE_STATE,                      // 代码评判草稿
@@ -35,9 +35,6 @@ const Archive = (() => {
     K.KNOWLEDGE_POS,                    // 知识检索位置
     'dsa-viz-state',                    // 算法可视化状态（算法/数据/步骤位置，vizView.js）
   ];
-
-  // 存档系统自身写入的 key（不触发自动快照，避免自触发循环）
-  const INTERNAL_KEYS = [K.ARCHIVE_AUTO, K.ARCHIVE_SLOTS, K.SETTINGS];
 
   const DEFAULT_SETTINGS = {
     autoArchive: true,        // 自动存档开关
@@ -56,8 +53,7 @@ const Archive = (() => {
 
   function saveSettings(patch) {
     const next = Object.assign(getSettings(), patch || {});
-    Storage.set(K.SETTINGS, next);
-    return next;
+    return Storage.set(K.SETTINGS, next);
   }
 
   /* ---------- 快照 ---------- */
@@ -65,6 +61,13 @@ const Archive = (() => {
   // 正在广播 flush / 采集数据期间置位：此时 flush 处理器写回的 localStorage
   // 不再触发自动快照调度，避免「快照→flush→写入→再调度快照」的防抖循环
   let collecting = false;
+  let reloading = false;
+
+  function withoutQuestionSources(data) {
+    const questions = data?.[K.MISTAKE_CUSTOM_QUESTIONS];
+    if (!Array.isArray(questions)) return data;
+    return { ...data, [K.MISTAKE_CUSTOM_QUESTIONS]: MistakeEngine.getCustomQuestions(questions) };
+  }
 
   /**
    * 收集当前全部被跟踪数据，生成一份快照对象。
@@ -87,9 +90,9 @@ const Archive = (() => {
     });
     return {
       app: 'dsa-review',
-      version: 1,
+      version: 2,
       savedAt: Date.now(),
-      data: data,
+      data: withoutQuestionSources(data),
     };
   }
 
@@ -98,16 +101,19 @@ const Archive = (() => {
     return !snapshot || !snapshot.data || Object.keys(snapshot.data).length === 0;
   }
 
-  /** 把快照写入 localStorage（只写白名单 key，不刷新页面） */
+  /** 完整快照恢复全部学习数据，旧版或有无效项的存档只覆盖已校验的项目。 */
   function writeBack(snapshot) {
-    if (!snapshot || !snapshot.data) return 0;
-    let n = 0;
-    Object.entries(snapshot.data).forEach(([key, val]) => {
-      if (!TRACKED_KEYS.includes(key)) return;
-      Storage.set(key, val);
-      n++;
-    });
-    return n;
+    collecting = true;
+    try {
+      for (const key of TRACKED_KEYS) {
+        const saved = Object.prototype.hasOwnProperty.call(snapshot.data, key);
+        if (saved && !Storage.set(key, snapshot.data[key])) return false;
+        if (!saved && snapshot.version === 2 && !Storage.remove(key)) return false;
+      }
+      return true;
+    } finally {
+      collecting = false;
+    }
   }
 
   /* ---------- 自动存档 ---------- */
@@ -117,7 +123,7 @@ const Archive = (() => {
     'dsa-lesson-progress-v1',
     K.QUIZ_HISTORY,
     K.MISTAKE_BOOK,
-    'dsa-mistake-custom-questions',
+    K.MISTAKE_CUSTOM_QUESTIONS,
     K.BOOKMARKS,
   ];
 
@@ -150,18 +156,21 @@ const Archive = (() => {
    * @param {boolean} [force] - 用户主动保存时强制写入
    */
   function autoSave(force) {
-    if (!getSettings().autoArchive) return false;
+    if (reloading || (!force && !getSettings().autoArchive)) return false;
     const snap = collect();
     const prev = getAutoSnapshot();
     const bizEmpty = BIZ_KEYS.every(k => snap.data[k] === undefined);
-    const prevHasBiz = !!prev && BIZ_KEYS.some(k => prev.data[k] !== undefined);
+    const prevHasBiz = snapshotHasBiz(prev);
     if (!force && bizEmpty && prevHasBiz) return false;
-    Storage.set(K.ARCHIVE_AUTO, snap);
-    return true;
+    return Storage.set(K.ARCHIVE_AUTO, snap);
   }
 
   function getAutoSnapshot() {
     return Storage.get(K.ARCHIVE_AUTO, null);
+  }
+
+  function getBeforeRestore() {
+    return Storage.get(K.ARCHIVE_BEFORE_RESTORE, null);
   }
 
   /* ---------- 手动存档槽位 ---------- */
@@ -171,13 +180,14 @@ const Archive = (() => {
   }
 
   function saveSlots(slots) {
-    Storage.set(K.ARCHIVE_SLOTS, slots);
+    return Storage.set(K.ARCHIVE_SLOTS, slots);
   }
 
   /** 保存当前状态为新存档，返回新槽位 */
   function saveSlot(name) {
     const settings = getSettings();
     const slots = listSlots();
+    if (slots.length >= settings.maxSlots) return null;
     const slot = {
       id: 'slot-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       name: (name || '').trim() || defaultSlotName(),
@@ -185,9 +195,7 @@ const Archive = (() => {
       data: collect(),
     };
     slots.unshift(slot);
-    while (slots.length > settings.maxSlots) slots.pop();
-    saveSlots(slots);
-    return slot;
+    return saveSlots(slots) ? slot : null;
   }
 
   function overwriteSlot(id) {
@@ -196,12 +204,11 @@ const Archive = (() => {
     if (!slot) return null;
     slot.savedAt = Date.now();
     slot.data = collect();
-    saveSlots(slots);
-    return slot;
+    return saveSlots(slots) ? slot : null;
   }
 
   function deleteSlot(id) {
-    saveSlots(listSlots().filter(s => s.id !== id));
+    return saveSlots(listSlots().filter(s => s.id !== id));
   }
 
   function renameSlot(id, name) {
@@ -209,9 +216,9 @@ const Archive = (() => {
     const slot = slots.find(s => s.id === id);
     if (slot && (name || '').trim()) {
       slot.name = name.trim();
-      saveSlots(slots);
+      return saveSlots(slots);
     }
-    return slot;
+    return false;
   }
 
   function getSlot(id) {
@@ -233,17 +240,38 @@ const Archive = (() => {
       DOM.toast('存档中没有可恢复的数据', 'warning');
       return false;
     }
-    autoSave();                       // 恢复前先给当前状态留一份自动存档
-    const n = writeBack(safe);
-    try { sessionStorage.setItem('dsa-restored-keys', String(n)); } catch (e) { /* file:// 下可能受限 */ }
+    const previous = collect();
+    if (!Storage.set(K.ARCHIVE_BEFORE_RESTORE, previous)) {
+      DOM.toast('无法保存当前数据的备份，恢复未执行', 'error');
+      return false;
+    }
+    reloading = true;
+    if (!writeBack(safe)) {
+      const rolledBack = writeBack(previous);
+      reloading = false;
+      DOM.toast(rolledBack ? '写入存档失败，已还原恢复前的数据'
+        : '写入存档失败，可从设置页尝试恢复刚保存的备份', 'error');
+      return false;
+    }
+    try {
+      sessionStorage.setItem('dsa-restored-keys', String(Object.keys(safe.data).length));
+      if (liveDataMissing()) sessionStorage.setItem('dsa-archive-declined', '1');
+    } catch { /* file:// 下可能受限 */ }
     location.reload();
     return true;
+  }
+
+  function clearAllAndReload() {
+    reloading = true;
+    Object.keys(localStorage).filter(key => key.startsWith('dsa-')).forEach(key => Storage.remove(key));
+    history.replaceState(null, '', '#/knowledge');
+    location.reload();
   }
 
   /* ---------- 导入 / 导出 ---------- */
 
   function exportSnapshot(snapshot, filename) {
-    const text = JSON.stringify(snapshot, null, 2);
+    const text = JSON.stringify({ ...snapshot, data: withoutQuestionSources(snapshot.data) }, null, 2);
     const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -271,11 +299,12 @@ const Archive = (() => {
     [K.SIDEBAR]: v => typeof v === 'boolean',
     ['dsa-lesson-progress-v1']: v => isPlainObj(v) && Object.keys(v).length <= 500
       && Object.values(v).every(x => isPlainObj(x)),
-    [K.QUIZ_HISTORY]: v => Array.isArray(v) && v.length <= 500,
+    [K.QUIZ_HISTORY]: v => Array.isArray(v) && v.length <= 500
+      && v.every(record => isPlainObj(record) && Number.isFinite(record.score ?? record.percentage)),
     [K.MISTAKE_BOOK]: v => Array.isArray(v) && v.length <= 5000
       && v.every(r => isPlainObj(r) && (typeof r.id === 'string' || typeof r.id === 'number')),
-    ['dsa-mistake-custom-questions']: v => Array.isArray(v) && v.length <= 5000
-      && v.every(q => isPlainObj(q) && typeof q.question === 'string' && Array.isArray(q.options)),
+    [K.MISTAKE_CUSTOM_QUESTIONS]: v => Array.isArray(v) && v.length <= 5000
+      && v.every(q => isPlainObj(q) && typeof q.id === 'string' && !MistakeEngine.validateQuestion(q)),
     [K.BOOKMARKS]: v => Array.isArray(v) && v.length <= 500 && v.every(x => typeof x === 'string'),
     [K.LAST_ROUTE]: v => typeof v === 'string' && v.length <= 200 && v.startsWith('#/'),
     [K.JUDGE_STATE]: v => isPlainObj(v) && typeof v.code === 'string' && v.code.length <= 200000,
@@ -297,12 +326,16 @@ const Archive = (() => {
     const data = {};
     let skipped = 0;
     Object.entries(src).forEach(([key, val]) => {
+      if (!TRACKED_KEYS.includes(key)) { skipped++; return; }
       const check = SNAPSHOT_CHECKS[key];
       if (!check || !check(val)) { skipped++; return; }   // 未知 key 或形状非法：丢弃
       data[key] = val;
     });
     return {
-      snapshot: { app: 'dsa-review', version: 1, savedAt: isPlainObj(raw) && raw.savedAt ? raw.savedAt : Date.now(), data: data },
+      snapshot: {
+        app: 'dsa-review', version: raw?.version === 2 && !skipped ? 2 : 1,
+        savedAt: Number.isFinite(raw?.savedAt) ? raw.savedAt : Date.now(), data: withoutQuestionSources(data),
+      },
       skipped: skipped,
     };
   }
@@ -364,8 +397,7 @@ const Archive = (() => {
           // 延迟到首屏渲染后再询问，避免打断加载
           setTimeout(() => {
             if (confirm('检测到上一次会话的自动存档，但当前学习数据（教学进度/错题本等）为空（可能被清除）。\n\n是否从自动存档恢复？（选择"取消"将从空白开始，存档仍保留）')) {
-              writeBack(auto);
-              location.reload();
+              restoreAndReload(auto);
             } else {
               try { sessionStorage.setItem('dsa-archive-declined', '1'); } catch (e) { /* ignore */ }
             }
@@ -391,10 +423,13 @@ const Archive = (() => {
     if (Storage.__archiveHooked) return;
     const origSet = Storage.set.bind(Storage);
     Storage.set = function (key, value) {
-      origSet(key, value);
-      if (!collecting && !INTERNAL_KEYS.includes(key) && TRACKED_KEYS.includes(key)) {
+      // 重新加载前，上一页面的草稿防抖等回调可能还在等待执行。
+      if (reloading && !collecting) return false;
+      const saved = origSet(key, value);
+      if (saved && !collecting && !reloading && TRACKED_KEYS.includes(key)) {
         scheduleAutoSave();
       }
+      return saved;
     };
     Storage.__archiveHooked = true;
   }
@@ -435,7 +470,7 @@ const Archive = (() => {
     if (d['dsa-lesson-progress-v1']) items.push({ icon: '🎓', label: '交互教学进度', detail: cnt(d['dsa-lesson-progress-v1']) + ' 门课' });
     if (d[K.QUIZ_HISTORY]) items.push({ icon: '📝', label: '测验历史', detail: cnt(d[K.QUIZ_HISTORY]) + ' 次' });
     if (d[K.MISTAKE_BOOK]) items.push({ icon: '📕', label: '错题本', detail: cnt(d[K.MISTAKE_BOOK]) + ' 道错题' });
-    if (d['dsa-mistake-custom-questions']) items.push({ icon: '📥', label: '自定义题目', detail: cnt(d['dsa-mistake-custom-questions']) + ' 道' });
+    if (d[K.MISTAKE_CUSTOM_QUESTIONS]) items.push({ icon: '📥', label: '自定义题目', detail: cnt(d[K.MISTAKE_CUSTOM_QUESTIONS]) + ' 道' });
     if (d[K.BOOKMARKS]) items.push({ icon: '🔗', label: '资源收藏', detail: cnt(d[K.BOOKMARKS]) + ' 个' });
     if (d[K.JUDGE_STATE]) items.push({ icon: '💻', label: '代码评判草稿', detail: '已保存' });
     if (d['dsa-viz-state']) {
@@ -468,6 +503,7 @@ const Archive = (() => {
     isEmpty,
     autoSave,
     getAutoSnapshot,
+    getBeforeRestore,
     listSlots,
     saveSlot,
     overwriteSlot,
@@ -475,7 +511,7 @@ const Archive = (() => {
     renameSlot,
     getSlot,
     restoreAndReload,
-    writeBack,
+    clearAllAndReload,
     exportSnapshot,
     parseImport,
     sanitizeSnapshot,

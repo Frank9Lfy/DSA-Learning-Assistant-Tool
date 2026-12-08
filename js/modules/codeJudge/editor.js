@@ -7,6 +7,25 @@ const CodeEditor = (() => {
   let editorInstance = null;
   const eventHandlers = new Map();
 
+  function createTextEditor(container, value) {
+    const input = DOM.create('textarea', {
+      className: 'judge-text-editor',
+      'aria-label': 'C++ 代码',
+      spellcheck: 'false',
+    });
+    input.value = value || '';
+    container.appendChild(input);
+    return {
+      getValue: () => input.value,
+      setValue(code) {
+        input.value = code;
+        input.dispatchEvent(new Event('input'));
+      },
+      focus: () => input.focus(),
+      on: (event, handler) => input.addEventListener(event === 'change' ? 'input' : event, handler),
+    };
+  }
+
   /**
    * Initialize CodeMirror instance in container
    * @param {string} containerId - Container element ID
@@ -24,7 +43,7 @@ const CodeEditor = (() => {
     container.innerHTML = '';
 
     // Create CodeMirror instance
-    editorInstance = CodeMirror(container, {
+    editorInstance = typeof CodeMirror === 'function' ? CodeMirror(container, {
       value: options.value || '',
       mode: options.mode || 'text/x-c++src',
       theme: options.theme || 'dracula',
@@ -50,10 +69,10 @@ const CodeEditor = (() => {
         }
       },
       ...options
-    });
+    }) : createTextEditor(container, options.value);
 
     // Set reasonable height
-    editorInstance.setSize('100%', '400px');
+    editorInstance.setSize?.('100%', '400px');
 
     // Bind stored event handlers
     eventHandlers.forEach((callbacks, eventName) => {
@@ -89,7 +108,7 @@ const CodeEditor = (() => {
    */
   function setTheme(theme) {
     if (!editorInstance) return;
-    editorInstance.setOption('theme', theme);
+    editorInstance.setOption?.('theme', theme);
   }
 
   /**
@@ -130,7 +149,7 @@ const CodeEditor = (() => {
    */
   function refresh() {
     if (editorInstance) {
-      editorInstance.refresh();
+      editorInstance.refresh?.();
     }
   }
 

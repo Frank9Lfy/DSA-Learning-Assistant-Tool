@@ -26,7 +26,7 @@ const App = (() => {
     if (Archive.getSettings().restoreRoute && !location.hash) {
       const last = Storage.get(APP_CONSTANTS.STORAGE_KEYS.LAST_ROUTE, null);
       if (typeof last === 'string' && last.startsWith('#/')) {
-        location.hash = last;
+        location.hash = last.startsWith('#/quiz/') ? '#/quiz' : last;
       }
     }
 
@@ -44,6 +44,7 @@ const App = (() => {
     const sidebarToggle = DOM.$('#sidebar-toggle');
     const menuBtn = DOM.$('#menu-btn');
     const sidebar = DOM.$('#sidebar');
+    sidebar?.classList.toggle('collapsed', Storage.get(APP_CONSTANTS.STORAGE_KEYS.SIDEBAR, true) === false);
 
     if (sidebarToggle) {
       sidebarToggle.addEventListener('click', () => {
@@ -56,6 +57,7 @@ const App = (() => {
       menuBtn.addEventListener('click', () => {
         sidebar.classList.toggle('open');
       });
+      EventBus.on('route:change', () => sidebar.classList.remove('open'));
     }
 
     // Theme toggle
@@ -75,7 +77,7 @@ const App = (() => {
     if (searchInput) {
       searchInput.addEventListener('input', DOM.debounce((e) => {
         const query = e.target.value.trim();
-        if (query.length < 2) {
+        if (!query) {
           searchResults.classList.remove('visible');
           return;
         }
@@ -85,7 +87,7 @@ const App = (() => {
       }, 200));
 
       searchInput.addEventListener('focus', () => {
-        if (searchInput.value.trim().length >= 2) {
+        if (searchInput.value.trim()) {
           searchResults.classList.add('visible');
         }
       });
@@ -103,7 +105,7 @@ const App = (() => {
     if (modalOverlay) {
       modalOverlay.addEventListener('click', (e) => {
         if (e.target === modalOverlay) {
-          closeModal();
+          DOM.hideModal();
         }
       });
     }
@@ -117,7 +119,7 @@ const App = (() => {
       }
       // Escape to close modal/search
       if (e.key === 'Escape') {
-        closeModal();
+        DOM.hideModal();
         searchResults?.classList.remove('visible');
       }
     });
@@ -154,9 +156,10 @@ const App = (() => {
    */
   function highlightMatch(text, query) {
     if (!query) return DOM.escapeHtml(text);
-    const escaped = DOM.escapeHtml(text);
     const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-    return escaped.replace(regex, '<mark style="background:#fff3cd;padding:0 2px;border-radius:2px">$1</mark>');
+    return text.split(regex).map((part, index) => index % 2
+      ? `<mark style="background:#fff3cd;padding:0 2px;border-radius:2px">${DOM.escapeHtml(part)}</mark>`
+      : DOM.escapeHtml(part)).join('');
   }
 
   /**

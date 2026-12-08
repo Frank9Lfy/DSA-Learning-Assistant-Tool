@@ -7,7 +7,6 @@
 const QuizView = (() => {
   let currentQuiz = null;
   let currentIndex = 0;
-  let userAnswers = {};
   let timerInterval = null;
   let timeRemaining = 0;
   let timerDeadline = 0;   // 绝对截止时间戳：后台标签页定时器被浏览器节流时仍保持计时准确
@@ -17,27 +16,30 @@ const QuizView = (() => {
   let finished = false;           // guard: finishQuiz must run only once
   let resultMode = 'wrong';       // result page view: 'wrong' | 'all'
   let lastReport = null;          // keep report for result view toggling
-  let routeListenerBound = false; // 防止重复注册 route:change 监听
+  let initialized = false;
 
   /**
    * Initialize quiz module
    */
-  function init() {
-    // 测验进行中不重建面板（hashchange 异步触发 init 时会洗掉刚开的测验）
-    const act = DOM.$('#quiz-active-container');
-    if (currentQuiz && act && act.style.display === 'block') return;
-    renderChapterPanels();
-    bindGlobalEvents();
-  }
-
-  /**
-   * Compute quiz time limit dynamically:
-   * 45s per question, at least 5 minutes.
-   */
-  function computeTimeLimit(count) {
-    const perQuestion = 45;
-    const minimum = APP_CONSTANTS.DEFAULTS.QUIZ_TIME_LIMIT || 300; // 5 min floor
-    return Math.max(minimum, count * perQuestion);
+  function init(params = []) {
+    if (!initialized) {
+      renderChapterPanels();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && timerInterval) tickTimer();
+      });
+      initialized = true;
+    }
+    if (currentQuiz && !finished) return;
+    if (pendingCustomQuiz) {
+      const questions = pendingCustomQuiz;
+      pendingCustomQuiz = null;
+      beginQuiz(QuizEngine.setCustomQuiz(questions), 'mistakes');
+      return;
+    }
+    const [chapterId] = params;
+    if (CHAPTERS.some(ch => ch.id === chapterId) && (!lastReport || currentChapterId !== chapterId)) {
+      startChapterQuiz(chapterId);
+    }
   }
 
   /**
@@ -47,20 +49,23 @@ const QuizView = (() => {
     const container = DOM.$('#quiz-container');
     if (!container) return;
 
-    let html = '';
+    let html = '<div id="quiz-setup">';
 
     // 章节快速跳转 chips（点击滚动到对应章节卡片）
     html += `
       <div class="card" style="padding:14px 18px;margin-bottom:16px">
-        <div class="text-sm text-muted" style="margin-bottom:8px">⚡ 快速跳转到章节</div>
+        <p class="text-sm text-muted">
+          简单题考一个概念或一步操作（30–45 秒），中等题需要几步推算（60–90 秒），困难题需要多步推理（120–180 秒）。
+          倒计时按抽到的题目合计，全卷共用，到时自动交卷。
+        </p>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${CHAPTERS.map(ch => `<span class="suggestion-chip" style="cursor:pointer" onclick="QuizView.jumpToChapter('${ch.id}')">${ch.icon} ${ch.title}</span>`).join('')}
+          ${CHAPTERS.map(ch => `<button type="button" class="suggestion-chip" onclick="QuizView.jumpToChapter('${ch.id}')">${ch.icon} ${ch.title}</button>`).join('')}
         </div>
       </div>
     `;
 
     // Chapter cards
-    html += '<div class="quiz-chapters-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-bottom:24px">';
+    html += '<div class="quiz-chapters-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:16px;margin-bottom:24px">';
 
     CHAPTERS.forEach(chapter => {
       const totalCount = QuizEngine.getAvailableCount(chapter.id);
@@ -81,13 +86,13 @@ const QuizView = (() => {
             <span class="tag tag-hard">困难 ${hardCount}</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <select class="quiz-chapter-diff" data-chapter="${chapter.id}" style="flex:1;min-width:80px">
+            <select aria-label="难度" class="quiz-chapter-diff quiz-difficulty" data-chapter="${chapter.id}" style="flex:1;min-width:80px">
               <option value="all">全部难度</option>
               <option value="easy">简单 (${easyCount})</option>
               <option value="medium">中等 (${mediumCount})</option>
               <option value="hard">困难 (${hardCount})</option>
             </select>
-            <select class="quiz-chapter-count" data-chapter="${chapter.id}" style="flex:1;min-width:80px">
+            <select aria-label="题量" class="quiz-chapter-count" data-chapter="${chapter.id}" style="flex:1;min-width:80px">
               ${generateCountOptions(totalCount)}
             </select>
             <button class="btn btn-primary btn-sm" onclick="QuizView.startChapterQuiz('${chapter.id}')">
@@ -107,20 +112,21 @@ const QuizView = (() => {
         <h3 style="color:white;margin-bottom:8px">🎯 综合测试</h3>
         <p class="text-sm" style="opacity:0.9;margin-bottom:16px">从所有章节随机抽题，全面检验学习效果</p>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <select id="comprehensive-diff" style="flex:1;min-width:100px">
+          <select aria-label="综合测试难度" id="comprehensive-diff" class="quiz-difficulty" data-chapter="all" style="flex:1;min-width:100px">
             <option value="all">全部难度</option>
             <option value="easy">简单</option>
             <option value="medium">中等</option>
             <option value="hard">困难</option>
           </select>
-          <select id="comprehensive-count" style="flex:1;min-width:100px">
+          <select aria-label="综合测试题量" id="comprehensive-count" style="flex:1;min-width:100px">
             ${generateCountOptions(totalAll)}
           </select>
           <button class="btn btn-lg" style="background:white;color:#764ba2;font-weight:600" onclick="QuizView.startComprehensive()">
             开始综合测试
           </button>
         </div>
-        <div class="text-sm mt-2" style="opacity:0.8">题库共 ${totalAll} 题 · 计时规则：每题45秒，至少5分钟</div>
+        <div class="text-sm mt-2" style="opacity:0.8">题库共 ${totalAll} 题</div>
+      </div>
       </div>
     `;
 
@@ -133,15 +139,13 @@ const QuizView = (() => {
     container.innerHTML = html;
 
     // Bind difficulty change events to update count options
-    DOM.$$('.quiz-chapter-diff').forEach(select => {
-      select.addEventListener('change', (e) => {
-        const chapterId = e.target.dataset.chapter;
-        const difficulty = e.target.value;
-        const countSelect = DOM.$(`.quiz-chapter-count[data-chapter="${chapterId}"]`);
-        if (countSelect) {
-          const available = QuizEngine.getAvailableCount(chapterId, difficulty);
-          countSelect.innerHTML = generateCountOptions(available);
-        }
+    DOM.$$('.quiz-difficulty', container).forEach(select => {
+      select.addEventListener('change', () => {
+        const chapterId = select.dataset.chapter;
+        const countSelect = select.parentElement.querySelector('.quiz-chapter-count, #comprehensive-count');
+        const available = QuizEngine.getAvailableCount(chapterId, select.value);
+        const previous = Number(countSelect.value);
+        countSelect.innerHTML = generateCountOptions(available, previous);
       });
     });
   }
@@ -150,30 +154,16 @@ const QuizView = (() => {
    * Generate count options based on available questions.
    * Handles edge cases: 0, 1~4 questions (no 5/10 steps available).
    */
-  function generateCountOptions(maxCount) {
+  function generateCountOptions(maxCount, preferred = 5) {
     if (!maxCount || maxCount <= 0) {
       return '<option value="0" disabled>暂无题目</option>';
     }
 
-    const options = [];
-    const candidates = [5, 10, 15, 20, 30, 50];
-
-    candidates.forEach(c => {
-      if (c <= maxCount) {
-        options.push(c);
-      }
-    });
-
-    // Always include maxCount if not already in list
-    if (options.length === 0 || maxCount > options[options.length - 1]) {
-      options.push(maxCount);
-    }
-
-    // Remove duplicates and sort
-    const unique = [...new Set(options)].sort((a, b) => a - b);
-
-    return unique.map(c =>
-      `<option value="${c}">${c === maxCount ? `全部 (${c}题)` : `${c} 题`}</option>`
+    const options = [1, 5, 10, 15, 20, 30, 50].filter(c => c < maxCount);
+    options.push(maxCount);
+    const selected = options.find(c => c >= preferred) || maxCount;
+    return options.map(c =>
+      `<option value="${c}" ${c === selected ? 'selected' : ''}>${c === maxCount ? `全部（${c} 题）` : `${c} 题`}</option>`
     ).join('\n');
   }
 
@@ -193,11 +183,12 @@ const QuizView = (() => {
    * Start chapter-specific quiz
    */
   function startChapterQuiz(chapterId) {
+    if (currentQuiz && !finished) return;
     const diffSelect = DOM.$(`.quiz-chapter-diff[data-chapter="${chapterId}"]`);
     const countSelect = DOM.$(`.quiz-chapter-count[data-chapter="${chapterId}"]`);
 
     const difficulty = diffSelect ? diffSelect.value : 'all';
-    const count = countSelect ? (parseInt(countSelect.value, 10) || 10) : 10;
+    const count = countSelect ? Number(countSelect.value) : 5;
 
     const quiz = QuizEngine.generateQuiz(chapterId, count, difficulty);
 
@@ -213,11 +204,12 @@ const QuizView = (() => {
    * Start comprehensive test
    */
   function startComprehensive() {
+    if (currentQuiz && !finished) return;
     const diffSelect = DOM.$('#comprehensive-diff');
     const countSelect = DOM.$('#comprehensive-count');
 
     const difficulty = diffSelect ? diffSelect.value : 'all';
-    const count = countSelect ? (parseInt(countSelect.value, 10) || 20) : 20;
+    const count = countSelect ? Number(countSelect.value) : 5;
 
     const quiz = QuizEngine.generateQuiz('all', count, difficulty);
 
@@ -238,24 +230,17 @@ const QuizView = (() => {
     stopTimer();
     currentQuiz = quiz;
     currentIndex = 0;
-    userAnswers = {};
     finished = false;
+    lastReport = null;
     currentChapterId = chapterId || 'all';
     quizSource = currentChapterId === 'mistakes' ? 'mistakes' : 'normal';
-    // Dynamic timer: 45s per question, minimum 5 minutes
-    timeRemaining = computeTimeLimit(quiz.length);
-    // 关键：同步引擎内部题目集，否则 checkAnswer/calculateScore
-    // 会针对上一次 generateQuiz 的旧题（错题重练等自定义题目集必须走这里）
-    if (typeof QuizEngine.setCustomQuiz === 'function') {
-      QuizEngine.setCustomQuiz(quiz);
-    }
+    timeRemaining = QuizEngine.getTimeLimit(quiz);
+    timerDeadline = Date.now() + timeRemaining * 1000;
 
     // Hide chapter panels, show quiz (guard every element)
-    const grid = DOM.$('.quiz-chapters-grid');
-    const compCard = DOM.$('.quiz-comprehensive-card');
+    const setup = DOM.$('#quiz-setup');
     const resultContainer = DOM.$('#quiz-result-container');
-    if (grid) grid.style.display = 'none';
-    if (compCard) compCard.style.display = 'none';
+    if (setup) setup.hidden = true;
     if (resultContainer) resultContainer.style.display = 'none';
 
     const activeContainer = DOM.$('#quiz-active-container');
@@ -264,6 +249,7 @@ const QuizView = (() => {
 
     renderQuestion();
     startTimer();
+    activeContainer.scrollIntoView({ block: 'start' });
   }
 
   /**
@@ -285,16 +271,13 @@ const QuizView = (() => {
       DOM.toast('没有可重练的题目', 'warning');
       return;
     }
+    if (currentQuiz && !finished) {
+      DOM.toast('已有一场测验正在进行，提交或退出后即可重练错题', 'warning');
+      Router.navigate('quiz');
+      return;
+    }
     pendingCustomQuiz = questions;
-    Router.navigate('quiz'); // 若已在 quiz 页会强制触发 handleRouteChange 重建面板
-    setTimeout(flushPendingMistakeQuiz, 150);
-  }
-
-  function flushPendingMistakeQuiz() {
-    if (!pendingCustomQuiz) return;
-    const q = pendingCustomQuiz;
-    pendingCustomQuiz = null;
-    beginQuiz(q, 'mistakes');
+    Router.navigate('quiz');
   }
 
   /**
@@ -309,11 +292,11 @@ const QuizView = (() => {
 
     const total = currentQuiz.length;
     const progress = ((currentIndex + 1) / total) * 100;
-    const answered = Object.keys(userAnswers).length;
+    const answered = QuizEngine.getAnsweredCount();
 
     let html = `
       <div class="quiz-active fade-in">
-        <div class="quiz-header" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+        <div class="quiz-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-bottom:16px">
           <h3>${quizTitle()}</h3>
           <div class="quiz-timer" style="font-family:monospace;font-size:1.2em;color:var(--accent-primary)">
             ⏱️ ${formatTime(timeRemaining)}
@@ -328,31 +311,31 @@ const QuizView = (() => {
         </div>
 
         <div class="quiz-question-card" style="background:var(--bg-card);padding:24px;border-radius:12px;border:1px solid var(--border-light)">
-          <div class="quiz-question-header" style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
+          <div class="quiz-question-header" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
             <span style="font-size:1.5em;font-weight:700;color:var(--accent-primary)">Q${currentIndex + 1}</span>
             <span class="tag tag-${question.difficulty}">
               ${difficultyLabel(question.difficulty)}
             </span>
-            ${question.type === 'code-output' ? '<span class="tag badge-time">代码题</span>' : ''}
+            ${question.type === 'code-output' ? '<span class="tag badge-time">读代码</span>' : ''}
+            <span class="text-sm text-muted">建议 ${formatTime(QuizEngine.getSuggestedSeconds(question))}</span>
           </div>
 
           <div class="quiz-question-text" style="font-size:1.1em;line-height:1.6;margin-bottom:20px;white-space:pre-wrap">${DOM.escapeHtml(question.question)}</div>
 
-          <div class="quiz-options" style="display:flex;flex-direction:column;gap:8px">
+          <div class="quiz-options-list">
     `;
 
     question.options.forEach((option, i) => {
-      const selected = userAnswers[question.id] === i;
+      const selected = QuizEngine.getUserAnswer(question.id) === i;
       const marker = String.fromCharCode(65 + i);
       html += `
-        <div class="quiz-option ${selected ? 'selected' : ''}"
-             onclick="QuizView.selectAnswer('${question.id}', ${i})"
-             style="padding:12px 16px;border:2px solid ${selected ? 'var(--accent-primary)' : 'var(--border-light)'};border-radius:8px;cursor:pointer;display:flex;align-items:center;gap:12px;transition:all 0.2s">
-          <span style="width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:600;background:${selected ? 'var(--accent-primary)' : 'var(--bg-tertiary)'};color:${selected ? 'white' : 'var(--text-primary)'}">
+        <button type="button" class="quiz-option ${selected ? 'selected' : ''}" aria-pressed="${selected}"
+             onclick="QuizView.selectAnswer(${i})">
+          <span class="quiz-option-marker" aria-hidden="true">
             ${marker}
           </span>
           <span style="flex:1;white-space:pre-wrap">${DOM.escapeHtml(option)}</span>
-        </div>
+        </button>
       `;
     });
 
@@ -387,9 +370,12 @@ const QuizView = (() => {
   /**
    * Select an answer
    */
-  function selectAnswer(questionId, index) {
-    userAnswers[questionId] = index;
+  function selectAnswer(index) {
+    if (!currentQuiz || finished) return;
+    if (Date.now() >= timerDeadline) { tickTimer(); return; }
+    QuizEngine.checkAnswer(currentQuiz[currentIndex].id, index);
     renderQuestion();
+    DOM.$$('.quiz-option')[index]?.focus({ preventScroll: true });
   }
 
   /**
@@ -398,6 +384,7 @@ const QuizView = (() => {
   function nextQuestion() {
     if (currentQuiz && currentIndex < currentQuiz.length - 1) {
       currentIndex++;
+      Store.set('quiz.currentIndex', currentIndex);
       renderQuestion();
     }
   }
@@ -408,6 +395,7 @@ const QuizView = (() => {
   function prevQuestion() {
     if (currentQuiz && currentIndex > 0) {
       currentIndex--;
+      Store.set('quiz.currentIndex', currentIndex);
       renderQuestion();
     }
   }
@@ -419,25 +407,25 @@ const QuizView = (() => {
    */
   function finishQuiz(silent) {
     if (finished || !currentQuiz) return;
-    finished = true;
-    stopTimer();
-
-    const answered = Object.keys(userAnswers).length;
+    const answered = QuizEngine.getAnsweredCount();
     const total = currentQuiz.length;
     const unanswered = total - answered;
 
     // Silent submit (time up) skips the confirm dialog
-    if (!silent && unanswered > 0) {
+    if (!silent && Date.now() < timerDeadline && unanswered > 0) {
       const ok = confirm(`还有 ${unanswered} 题未作答，确定要提交吗？`);
       if (!ok) {
-        finished = false;
-        startTimer();
+        tickTimer();
         return;
       }
     }
 
-    const report = QuizEngine.calculateScore(userAnswers);
+    finished = true;
+    stopTimer();
+    const report = QuizEngine.calculateScore();
+    report.timeTaken = Math.min(report.timeTaken, QuizEngine.getTimeLimit(currentQuiz));
     QuizEngine.saveToHistory(report);
+    QuizEngine.endQuiz();
 
     // 错题本联动：普通测验 → 自动收藏错题；错题重练 → 答对的移出、仍错的刷新
     if (quizSource === 'mistakes' && typeof MistakeEngine !== 'undefined') {
@@ -455,6 +443,7 @@ const QuizView = (() => {
     lastReport = report;
     resultMode = 'wrong';
     showResults(report);
+    if (Router.current() === 'quiz') DOM.$('#quiz-result-container')?.scrollIntoView({ block: 'start' });
   }
 
   /**
@@ -539,9 +528,9 @@ const QuizView = (() => {
               <span class="text-sm text-muted">${QuizEngine.getChapterTitle(q.chapter)}</span>
             </div>
             <div style="color:${item.correct ? 'var(--accent-success)' : 'var(--accent-danger)'};margin-bottom:4px">
-              你的答案: ${DOM.escapeHtml(String(userAns))}
+              你的答案 <span style="white-space:pre-wrap">${DOM.escapeHtml(String(userAns))}</span>
             </div>
-            ${item.correct ? '' : `<div style="color:var(--accent-success);margin-bottom:8px">正确答案: ${DOM.escapeHtml(String(correctAns))}</div>`}
+            ${item.correct ? '' : `<div style="color:var(--accent-success);margin-bottom:8px">正确答案 <span style="white-space:pre-wrap">${DOM.escapeHtml(String(correctAns))}</span></div>`}
             ${q.explanation ? `<div class="text-sm text-muted quiz-explanation" style="white-space:pre-wrap;border-top:1px dashed var(--border-light);padding-top:8px">${DOM.escapeHtml(q.explanation)}</div>` : ''}
           </div>
         `;
@@ -593,20 +582,19 @@ const QuizView = (() => {
    */
   function resetQuiz() {
     stopTimer();
+    QuizEngine.endQuiz();
     currentQuiz = null;
     currentIndex = 0;
-    userAnswers = {};
     finished = false;
     lastReport = null;
 
     const active = DOM.$('#quiz-active-container');
     const result = DOM.$('#quiz-result-container');
-    const grid = DOM.$('.quiz-chapters-grid');
-    const compCard = DOM.$('.quiz-comprehensive-card');
+    const setup = DOM.$('#quiz-setup');
     if (active) active.style.display = 'none';
     if (result) result.style.display = 'none';
-    if (grid) grid.style.display = 'grid';
-    if (compCard) compCard.style.display = 'block';
+    if (setup) setup.hidden = false;
+    if (location.hash !== '#/quiz') Router.navigate('quiz');
   }
 
   /**
@@ -629,7 +617,6 @@ const QuizView = (() => {
    */
   function startTimer() {
     stopTimer();
-    timerDeadline = Date.now() + timeRemaining * 1000;
     timerInterval = setInterval(tickTimer, 1000);
     tickTimer();   // 立即渲染，避免 1s 空档
   }
@@ -638,7 +625,7 @@ const QuizView = (() => {
    * Timer tick: recompute remaining seconds from the deadline.
    */
   function tickTimer() {
-    timeRemaining = Math.max(0, Math.round((timerDeadline - Date.now()) / 1000));
+    timeRemaining = Math.max(0, Math.ceil((timerDeadline - Date.now()) / 1000));
     const timerEl = DOM.$('.quiz-timer');
     if (timerEl) {
       timerEl.textContent = `⏱️ ${formatTime(timeRemaining)}`;
@@ -670,29 +657,6 @@ const QuizView = (() => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  }
-
-  /**
-   * Bind global events
-   */
-  function bindGlobalEvents() {
-    // 只绑定一次：init 会在每次进入 quiz 路由时被调用，
-    // 重复绑定会导致一次深链接触发多次 startChapterQuiz。
-    if (routeListenerBound) return;
-    routeListenerBound = true;
-    // Listen for route changes to quiz with chapter param
-    EventBus.on('route:change', ({ route, params }) => {
-      if (route === 'quiz' && params.length > 0) {
-        const chapterId = params[0];
-        // Auto-start quiz for this chapter
-        setTimeout(() => startChapterQuiz(chapterId), 100);
-      }
-    });
-    // 标签页切回时立即校准倒计时显示（后台被节流的定时器此刻才恢复，
-    // 时间戳基准保证数值正确，这里只是让显示即刻刷新而非等下一次 tick）
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && timerInterval) tickTimer();
-    });
   }
 
   // Public API

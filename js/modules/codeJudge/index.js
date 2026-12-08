@@ -11,19 +11,17 @@
    * @param {string[]} params - Route parameters
    */
   function initModule(params) {
+    const problemId = params[0];
     if (!initialized) {
-      JudgeView.init();
+      JudgeView.init(problemId);
       initialized = true;
-    }
-
-    // Handle route params (e.g., #/code-judge/problem-id)
-    if (params && params.length > 0) {
-      const problemId = params[0];
+    } else if (problemId) {
       JudgeView.loadProblem(problemId);
     }
 
     // Refresh editor after view becomes visible
     setTimeout(() => {
+      if (Router.current() !== APP_CONSTANTS.ROUTES.CODE_JUDGE) return;
       CodeEditor.refresh();
       CodeEditor.focus();
     }, 100);
@@ -41,12 +39,4 @@
     });
   }
 
-  // Check API availability on load (non-blocking)
-  if (typeof CodeExecutor !== 'undefined') {
-    CodeExecutor.isAvailable().then(available => {
-      if (!available) {
-        console.warn('Piston API may not be available. Code execution might not work.');
-      }
-    });
-  }
 })();

@@ -36,15 +36,16 @@ const SettingsView = (() => {
     const lastTime = auto && auto.savedAt ? Archive.formatTime(auto.savedAt) : '暂无';
     const size = auto ? Archive.sizeOf(auto) : '-';
     const summary = auto && !Archive.isEmpty(auto)
-      ? Archive.summarize(auto).map(i => `<span class="set-chip">${i.icon} ${i.label} · ${i.detail}</span>`).join('')
+      ? renderSummary(auto)
       : '<span class="text-muted text-sm">暂无内容</span>';
+    const backup = Archive.getBeforeRestore();
 
     return `
       <div class="card set-card">
         <div class="set-card-head">
           <h3>💾 自动存档</h3>
           <label class="set-switch">
-            <input type="checkbox" ${s.autoArchive ? 'checked' : ''}
+            <input type="checkbox" aria-label="自动存档" ${s.autoArchive ? 'checked' : ''}
                    onchange="SettingsView.toggleSetting('autoArchive', this.checked)">
             <span class="set-slider-ui"></span>
             <span class="set-switch-text">${s.autoArchive ? '已开启' : '已关闭'}</span>
@@ -62,7 +63,8 @@ const SettingsView = (() => {
         <div class="set-actions">
           <button class="btn btn-primary btn-sm" onclick="SettingsView.saveSnapshotNow()">立即保存快照</button>
           <button class="btn btn-outline btn-sm" onclick="SettingsView.restoreAuto()">从自动存档恢复</button>
-          <button class="btn btn-outline btn-sm" onclick="SettingsView.downloadAuto()">下载快照 JSON</button>
+          <button class="btn btn-outline btn-sm" onclick="SettingsView.downloadAuto()">导出当前状态</button>
+          ${backup ? '<button class="btn btn-outline btn-sm" onclick="SettingsView.restoreBackup()">撤销上次恢复</button>' : ''}
         </div>
       </div>
     `;
@@ -89,7 +91,7 @@ const SettingsView = (() => {
                 <p class="text-sm text-muted">${it.desc}</p>
               </div>
               <label class="set-switch">
-                <input type="checkbox" ${s[it.key] ? 'checked' : ''}
+                <input type="checkbox" aria-label="${it.title}" ${s[it.key] ? 'checked' : ''}
                        onchange="SettingsView.toggleSetting('${it.key}', this.checked)">
                 <span class="set-slider-ui"></span>
               </label>
@@ -99,11 +101,16 @@ const SettingsView = (() => {
     `;
   }
 
+  function renderSummary(snapshot) {
+    return Archive.summarize(snapshot)
+      .map(i => `<span class="set-chip">${i.icon} ${i.label} · ${DOM.escapeHtml(i.detail)}</span>`).join('');
+  }
+
   function renderSlotsCard(slots) {
     const listHtml = slots.length === 0
       ? '<div class="set-empty">还没有手动存档。完成一阶段复习后存一份，随时可以回到这个状态。</div>'
       : slots.map(slot => {
-          const summary = Archive.summarize(slot.data).map(i => `<span class="set-chip">${i.icon} ${i.label} · ${i.detail}</span>`).join('');
+          const summary = renderSummary(slot.data);
           return `
             <div class="set-slot">
               <div class="set-slot-main">
@@ -129,7 +136,7 @@ const SettingsView = (() => {
           <h3>🗂 手动存档（${slots.length}/${Archive.getSettings().maxSlots}）</h3>
         </div>
         <p class="text-sm text-muted set-desc">
-          手动存档互不影响，也不会被自动快照覆盖。恢复时会先把当前状态存入自动存档，防止误恢复丢失进度。
+          恢复前会备份当前状态，可用「撤销上次恢复」找回。存满后可覆盖指定存档，或删除一份再新建。
         </p>
         <div class="set-save-row">
           <input type="text" id="set-slot-name" class="set-input" maxlength="30"
@@ -160,15 +167,15 @@ const SettingsView = (() => {
   /* ---------------- 交互动作 ---------------- */
 
   function toggleSetting(key, checked) {
-    Archive.saveSettings({ [key]: !!checked });
-    DOM.toast('设置已保存', 'success');
+    const saved = Archive.saveSettings({ [key]: !!checked });
+    DOM.toast(saved ? '设置已保存' : '设置保存失败', saved ? 'success' : 'error');
     // 仅重绘受影响区域：整体重渲染最简单且开销极小
     render();
   }
 
   function saveSnapshotNow() {
-    Archive.autoSave(true);
-    DOM.toast('已保存自动快照', 'success');
+    const saved = Archive.autoSave(true);
+    DOM.toast(saved ? '已保存自动快照' : '快照保存失败，请检查浏览器存储空间', saved ? 'success' : 'error');
     render();
   }
 
@@ -178,9 +185,14 @@ const SettingsView = (() => {
       DOM.toast('暂无自动存档可恢复', 'warning');
       return;
     }
-    if (confirm('将恢复到自动快照的状态（' + Archive.formatTime(auto.savedAt) + '），当前未存档的改动会先被快照保留。继续吗？')) {
+    if (confirm('恢复自动快照（' + Archive.formatTime(auto.savedAt) + '）？当前状态会先备份。')) {
       Archive.restoreAndReload(auto);
     }
+  }
+
+  function restoreBackup() {
+    const backup = Archive.getBeforeRestore();
+    if (backup && confirm('恢复到上次操作前的状态？')) Archive.restoreAndReload(backup);
   }
 
   function downloadAuto() {
@@ -199,7 +211,12 @@ const SettingsView = (() => {
   function saveNamedSlot() {
     const input = DOM.$('#set-slot-name');
     const name = input ? input.value : '';
+    if (Archive.listSlots().length >= Archive.getSettings().maxSlots) {
+      DOM.toast('存档已满，可覆盖一份存档，或删除一份后再新建', 'warning');
+      return;
+    }
     const slot = Archive.saveSlot(name);
+    if (!slot) { DOM.toast('保存失败，请检查浏览器存储空间', 'error'); return; }
     if (input) input.value = '';
     DOM.toast(`已保存存档「${slot.name}」`, 'success');
     render();
@@ -208,7 +225,7 @@ const SettingsView = (() => {
   function restoreSlot(id) {
     const slot = Archive.getSlot(id);
     if (!slot) { DOM.toast('存档不存在', 'error'); return; }
-    if (confirm(`恢复存档「${slot.name}」？\n当前未存档的改动会先被快照保留。`)) {
+    if (confirm(`恢复存档「${slot.name}」？当前状态会先备份。`)) {
       Archive.restoreAndReload(slot.data);
     }
   }
@@ -218,7 +235,7 @@ const SettingsView = (() => {
     if (slot) {
       DOM.toast(`已覆盖更新「${slot.name}」`, 'success');
       render();
-    }
+    } else DOM.toast('存档更新失败', 'error');
   }
 
   function renameSlot(id) {
@@ -226,7 +243,8 @@ const SettingsView = (() => {
     if (!slot) return;
     const name = prompt('新的存档名称：', slot.name);
     if (name === null) return;
-    Archive.renameSlot(id, name);
+    if (!name.trim()) { DOM.toast('请输入存档名称', 'warning'); return; }
+    if (!Archive.renameSlot(id, name)) { DOM.toast('存档重命名失败', 'error'); return; }
     render();
   }
 
@@ -234,7 +252,7 @@ const SettingsView = (() => {
     const slot = Archive.getSlot(id);
     if (!slot) return;
     if (confirm(`删除存档「${slot.name}」？此操作不可恢复。`)) {
-      Archive.deleteSlot(id);
+      if (!Archive.deleteSlot(id)) { DOM.toast('存档删除失败', 'error'); return; }
       DOM.toast('存档已删除', 'success');
       render();
     }
@@ -264,7 +282,7 @@ const SettingsView = (() => {
       const snap = parsed.snapshot;
       const when = snap.savedAt ? Archive.formatTime(snap.savedAt) : '未知时间';
       const skipNote = parsed.skipped > 0 ? `\n（${parsed.skipped} 项无法识别或格式非法的数据将被忽略）` : '';
-      if (confirm(`导入存档（保存于 ${when}）并立即恢复？\n当前未存档的改动会先被快照保留。${skipNote}`)) {
+      if (confirm(`导入存档（保存于 ${when}）并立即恢复？当前状态会先备份。${skipNote}`)) {
         Archive.restoreAndReload(snap);
       }
     };
@@ -277,14 +295,7 @@ const SettingsView = (() => {
   function clearAllData() {
     if (!confirm('确定清空全部学习数据（含存档）吗？此操作不可恢复！')) return;
     if (!confirm('再次确认：真的要清空吗？建议先在上方保存或下载一份存档。')) return;
-    // 按前缀全量清理：应用所有 key 均以 dsa- 开头（含各模块硬编码 key、
-    // 可视化状态与存档自身），与 Archive.TRACKED_KEYS 的白名单保持一致，
-    // 避免逐个列举 key 时遗漏（此前漏掉了 dsa-viz-state 等）
-    Object.keys(localStorage)
-      .filter(key => key.startsWith('dsa-'))
-      .forEach(key => localStorage.removeItem(key));
-    location.hash = '#/knowledge';
-    location.reload();
+    Archive.clearAllAndReload();
   }
 
   return {
@@ -292,6 +303,7 @@ const SettingsView = (() => {
     toggleSetting,
     saveSnapshotNow,
     restoreAuto,
+    restoreBackup,
     downloadAuto,
     saveNamedSlot,
     restoreSlot,

@@ -6,8 +6,21 @@
 const QuizEngine = (() => {
   // ─── State ─────────────────────────────────────────────────────
   let currentQuiz = [];    // Array of question objects for active quiz
-  let userAnswers = {};    // { questionId: selectedOptionIndex }
+  let userAnswers = Object.create(null);
   let quizStartTime = 0;
+  const defaultSeconds = { easy: 45, medium: 75, hard: 135 };
+
+  function getSuggestedSeconds(question) {
+    if (Number.isInteger(question.seconds) && question.seconds >= 15 && question.seconds <= 300) {
+      return question.seconds;
+    }
+    return Object.prototype.hasOwnProperty.call(defaultSeconds, question.difficulty)
+      ? defaultSeconds[question.difficulty] : defaultSeconds.medium;
+  }
+
+  function getTimeLimit(questions) {
+    return questions.reduce((total, question) => total + getSuggestedSeconds(question), 0);
+  }
 
   // ─── Fisher-Yates Shuffle ─────────────────────────────────────
   function shuffleArray(arr) {
@@ -28,41 +41,9 @@ const QuizEngine = (() => {
    * @returns {Object[]} Array of question objects
    */
   function generateQuiz(chapter = 'all', count = 10, difficulty = 'all') {
-    // Filter from QUESTIONS bank
-    let pool = [...QUESTIONS];
-
-    // Filter by chapter
-    if (chapter && chapter !== 'all') {
-      pool = pool.filter(q => q.chapter === chapter);
-    }
-
-    // Filter by difficulty
-    if (difficulty && difficulty !== 'all') {
-      pool = pool.filter(q => q.difficulty === difficulty);
-    }
-
-    // Shuffle the pool
-    pool = shuffleArray(pool);
-
-    // Take requested count (never more than available from THIS chapter)
-    // IMPORTANT: Never pad from other chapters - each chapter is independent
-    const selected = pool.slice(0, Math.min(count, pool.length));
-
-    // Reset state
-    currentQuiz = selected;
-    userAnswers = {};
-    quizStartTime = Date.now();
-
-    // Store in global state
-    Store.set('quiz.active', true);
-    Store.set('quiz.questions', selected);
-    Store.set('quiz.currentIndex', 0);
-    Store.set('quiz.answers', {});
-    Store.set('quiz.chapter', chapter || 'all');
-    Store.set('quiz.difficulty', difficulty || 'all');
-    Store.set('quiz.timeRemaining', APP_CONSTANTS.DEFAULTS.QUIZ_TIME_LIMIT);
-
-    return selected;
+    if (!Number.isInteger(count) || count < 1) return [];
+    const selected = shuffleArray(getPool(chapter, difficulty)).slice(0, count);
+    return setCustomQuiz(selected, chapter, difficulty);
   }
 
   // ─── Sync External Question Set ──────────────────────────────
@@ -73,16 +54,23 @@ const QuizEngine = (() => {
    * outside generateQuiz MUST go through here first.
    * @param {Object[]} questions
    */
-  function setCustomQuiz(questions) {
-    currentQuiz = Array.isArray(questions) ? questions.slice() : [];
-    userAnswers = {};
+  function setCustomQuiz(questions, chapter = 'mistakes', difficulty = 'all') {
+    if (!Array.isArray(questions) || !questions.length) return [];
+    currentQuiz = questions.slice();
+    userAnswers = Object.create(null);
     quizStartTime = Date.now();
 
-    Store.set('quiz.active', true);
-    Store.set('quiz.questions', currentQuiz);
-    Store.set('quiz.currentIndex', 0);
-    Store.set('quiz.answers', {});
+    Store.update('quiz', {
+      active: true, questions: currentQuiz, currentIndex: 0, answers: {},
+      chapter, difficulty, timeRemaining: getTimeLimit(currentQuiz),
+    });
     return currentQuiz;
+  }
+
+  function endQuiz() {
+    currentQuiz = [];
+    userAnswers = Object.create(null);
+    Store.update('quiz', { active: false, questions: [], currentIndex: 0, answers: {}, timeRemaining: 0 });
   }
 
   // ─── Check Answer ─────────────────────────────────────────────
@@ -94,7 +82,7 @@ const QuizEngine = (() => {
    */
   function checkAnswer(questionId, selectedAnswer) {
     const question = currentQuiz.find(q => q.id === questionId);
-    if (!question) {
+    if (!question || !Number.isInteger(selectedAnswer) || selectedAnswer < 0 || selectedAnswer >= question.options.length) {
       return { correct: false, explanation: '题目未找到', correctAnswer: -1 };
     }
 
@@ -125,13 +113,13 @@ const QuizEngine = (() => {
     const diffStats = { easy: { correct: 0, total: 0 }, medium: { correct: 0, total: 0 }, hard: { correct: 0, total: 0 } };
 
     currentQuiz.forEach(question => {
-      const userAns = answers[question.id];
+      const userAns = Object.prototype.hasOwnProperty.call(answers, question.id) ? answers[question.id] : undefined;
       const isCorrect = userAns === question.answer;
       const isAnswered = userAns !== undefined;
 
       if (isCorrect) correctCount++;
 
-      const diff = diffStats[question.difficulty] ? question.difficulty : 'medium';
+      const diff = Object.prototype.hasOwnProperty.call(diffStats, question.difficulty) ? question.difficulty : 'medium';
       diffStats[diff].total++;
       if (isCorrect) diffStats[diff].correct++;
 
@@ -169,7 +157,7 @@ const QuizEngine = (() => {
 
   // ─── Check if Question is Answered ────────────────────────────
   function isAnswered(questionId) {
-    return userAnswers.hasOwnProperty(questionId);
+    return Object.prototype.hasOwnProperty.call(userAnswers, questionId);
   }
 
   // ─── Get User's Answer for a Question ─────────────────────────
@@ -195,15 +183,13 @@ const QuizEngine = (() => {
    * @param {string} difficulty - 'all', 'easy', 'medium', 'hard'
    * @returns {number}
    */
+  function getPool(chapter, difficulty) {
+    return QUESTIONS.filter(question => (chapter === 'all' || question.chapter === chapter)
+      && (difficulty === 'all' || question.difficulty === difficulty));
+  }
+
   function getAvailableCount(chapter = 'all', difficulty = 'all') {
-    let pool = [...QUESTIONS];
-    if (chapter && chapter !== 'all') {
-      pool = pool.filter(q => q.chapter === chapter);
-    }
-    if (difficulty && difficulty !== 'all') {
-      pool = pool.filter(q => q.difficulty === difficulty);
-    }
-    return pool.length;
+    return getPool(chapter, difficulty).length;
   }
 
   // ─── Save to History ──────────────────────────────────────────
@@ -227,6 +213,9 @@ const QuizEngine = (() => {
   return {
     generateQuiz,
     setCustomQuiz,
+    endQuiz,
+    getSuggestedSeconds,
+    getTimeLimit,
     checkAnswer,
     calculateScore,
     shuffleArray,

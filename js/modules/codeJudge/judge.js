@@ -21,24 +21,32 @@ const CodeJudge = (() => {
     const runOne = async (testCase, index) => {
       const startTime = performance.now();
       try {
-        const execResult = await CodeExecutor.execute(code, testCase.stdin, 'cpp');
+        const execResult = await CodeExecutor.executeWithTimeout(code, testCase.stdin, 'cpp');
         const elapsed = performance.now() - startTime;
+
+        if (execResult.error) {
+          return {
+            index, passed: false, stdin: testCase.stdin, expected: testCase.expected, actual: '',
+            error: execResult.error, time: elapsed, execMs: null, type: 'error',
+          };
+        }
 
         if (execResult.compileError) {
           return {
             index: index, passed: false, stdin: testCase.stdin,
             expected: testCase.expected, actual: '',
             error: '编译错误: ' + execResult.compileError,
-            time: elapsed, execMs: execResult.execTimeMs || null,
+            time: elapsed, execMs: execResult.execTimeMs ?? null,
             type: 'compile_error'
           };
         }
-        if (execResult.code !== 0) {
+        if (!execResult.success) {
           return {
             index: index, passed: false, stdin: testCase.stdin,
             expected: testCase.expected, actual: execResult.stdout,
-            error: execResult.stderr || '运行时错误 (exit code: ' + execResult.code + ')',
-            time: elapsed, execMs: execResult.execTimeMs || null,
+            error: execResult.signal === 'TIMEOUT' ? '程序运行超时'
+              : execResult.stderr || '运行时错误 (exit code: ' + execResult.code + ')',
+            time: elapsed, execMs: execResult.execTimeMs ?? null,
             type: 'runtime_error'
           };
         }
@@ -48,7 +56,7 @@ const CodeJudge = (() => {
           index: index, passed: passed, stdin: testCase.stdin,
           expected: testCase.expected, actual: actualOutput,
           error: passed ? '' : '输出不匹配',
-          time: elapsed, execMs: execResult.execTimeMs || null,
+          time: elapsed, execMs: execResult.execTimeMs ?? null,
           type: passed ? 'passed' : 'wrong_answer'
         };
       } catch (error) {

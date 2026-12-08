@@ -56,7 +56,7 @@ const ChatView = (() => {
     }
     if (elements.input) {
       elements.input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
           handleSend();
         }
@@ -177,7 +177,8 @@ const ChatView = (() => {
     // Simulate AI "thinking" delay
     const thinkTime = 400 + Math.random() * 600;
 
-    setTimeout(() => {
+    typingTimer = setTimeout(() => {
+      typingTimer = null;
       // Get answer from RuleEngine
       const response = RuleEngine.answer(text);
 
@@ -222,7 +223,7 @@ const ChatView = (() => {
       // Reset state
       isProcessing = false;
       if (elements.sendBtn) elements.sendBtn.disabled = false;
-      if (elements.input) elements.input.focus();
+      if (Router.current() === APP_CONSTANTS.ROUTES.AI_CHAT) elements.input?.focus();
     }, thinkTime);
   }
 
@@ -251,7 +252,8 @@ const ChatView = (() => {
     if (typingTimer) { clearTimeout(typingTimer); typingTimer = null; }
     elements.messages.innerHTML = '';
     isProcessing = false;
-    Storage.remove(CHAT_KEY);   // 同步清空持久化的对话记录
+    if (elements.sendBtn) elements.sendBtn.disabled = false;
+    Storage.set(CHAT_KEY, []);
     renderSuggestions();
   }
 

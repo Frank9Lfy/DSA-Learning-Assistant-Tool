@@ -22,25 +22,29 @@ const QUESTIONS = eval(m[1]);
 const CHAPTERS = ['ch1','ch2','ch3','ch4','ch5','ch6','ch7','ch8','ch9','ch10'];
 const DIFFS = ['easy','medium','hard'];
 const TYPES = ['choice','code-output'];
+const TIME_RANGES = { easy: [30, 45], medium: [60, 90], hard: [120, 180] };
 
-let errors = [];
+const errors = [];
 const idSet = new Set();
+const stems = new Map();
 const byChapter = {};
 const byDifficulty = {};
 const byType = {};
+const difficultyByChapter = {};
+const normalizeText = value => value.trim().replace(/\s+/g, ' ');
 
 for (const q of QUESTIONS) {
   // 字段齐全
-  for (const f of ['id','chapter','difficulty','type','question','options','answer','explanation']) {
-    if (q[f] === undefined || q[f] === null || q[f] === '') {
-      errors.push(`${q.id || '(无id)'}: 缺少字段 ${f}`);
+  for (const f of ['id','chapter','difficulty','type','question','explanation']) {
+    if (typeof q[f] !== 'string' || !q[f].trim()) {
+      errors.push(`${q.id || '(无id)'}: ${f} 必须是非空文字`);
     }
   }
   // id 唯一 + 格式
   if (idSet.has(q.id)) errors.push(`${q.id}: 重复 id`);
   idSet.add(q.id);
   if (!/^ch(10|[1-9])-\d{2}$/.test(q.id)) errors.push(`${q.id}: id 格式不符合 chX-NN`);
-  const ch = (q.id.match(/^ch(10|[1-9])-/) || [])[1];
+  const ch = /^ch(10|[1-9])-/.exec(q.id)?.[1];
   if (q.chapter !== `ch${ch}`) errors.push(`${q.id}: chapter 字段(${q.chapter})与 id 前缀(ch${ch})不一致`);
 
   // answer 索引
@@ -51,12 +55,25 @@ for (const q of QUESTIONS) {
   // 枚举值
   if (!DIFFS.includes(q.difficulty)) errors.push(`${q.id}: 非法 difficulty "${q.difficulty}"`);
   if (!TYPES.includes(q.type)) errors.push(`${q.id}: 非法 type "${q.type}"`);
+  if (DIFFS.includes(q.difficulty)) {
+    const [min, max] = TIME_RANGES[q.difficulty];
+    if (!Number.isInteger(q.seconds) || q.seconds < min || q.seconds > max) {
+      errors.push(`${q.id}: 建议用时应在 ${min} 至 ${max} 秒之间`);
+    }
+  }
+  if (typeof q.question === 'string') {
+    const stem = normalizeText(q.question);
+    if (/同上|沿用上题|根据上题/.test(stem)) errors.push(`${q.id}: 题面依赖其他题目`);
+    if (stems.has(stem)) errors.push(`${q.id}: 与 ${stems.get(stem)} 的题干重复`);
+    stems.set(stem, q.id);
+  }
 
   // options
   if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 6) {
     errors.push(`${q.id}: options 数量异常 (${q.options ? q.options.length : '?'})`);
-  }
-  if (q.options && new Set(q.options).size !== q.options.length) {
+  } else if (q.options.some(option => typeof option !== 'string' || !option.trim())) {
+    errors.push(`${q.id}: 选项必须是非空文字`);
+  } else if (new Set(q.options.map(normalizeText)).size !== q.options.length) {
     errors.push(`${q.id}: options 有重复项`);
   }
 
@@ -64,12 +81,15 @@ for (const q of QUESTIONS) {
   byChapter[q.chapter] = (byChapter[q.chapter] || 0) + 1;
   byDifficulty[q.difficulty] = (byDifficulty[q.difficulty] || 0) + 1;
   byType[q.type] = (byType[q.type] || 0) + 1;
+  if (!difficultyByChapter[q.chapter]) difficultyByChapter[q.chapter] = new Set();
+  difficultyByChapter[q.chapter].add(q.difficulty);
 }
 
 // 章节覆盖
 for (const c of CHAPTERS) {
   if (!byChapter[c]) errors.push(`缺少章节 ${c} 的题目`);
   else if (byChapter[c] < 15) errors.push(`${c} 只有 ${byChapter[c]} 题（要求每章 ≥15）`);
+  if (!DIFFS.every(d => difficultyByChapter[c]?.has(d))) errors.push(`${c}: 缺少某个难度的题目`);
 }
 
 // ── 报告 ──
@@ -90,5 +110,5 @@ if (errors.length) {
   errors.forEach(e => console.log('  ✗ ' + e));
   process.exit(1);
 } else {
-  console.log('\n全部校验通过 ✓（字段完整、answer 合法、id 唯一、每章≥15、无重复选项）');
+  console.log('\n全部校验通过 ✓（题目独立、题干和选项无重复、章节及三个难度齐全、答案索引和建议用时合法）');
 }

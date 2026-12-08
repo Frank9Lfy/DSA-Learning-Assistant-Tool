@@ -26,10 +26,12 @@ const APP_CONSTANTS = {
     PROGRESS: 'dsa-progress',
     QUIZ_HISTORY: 'dsa-quiz-history',
     MISTAKE_BOOK: 'dsa-mistake-book',
+    MISTAKE_CUSTOM_QUESTIONS: 'dsa-mistake-custom-questions',
     BOOKMARKS: 'dsa-bookmarks',
     CODE_SNIPPETS: 'dsa-code-snippets',
     // —— 存档 / 设置 ——
     ARCHIVE_AUTO: 'dsa-archive-auto',          // 自动存档快照
+    ARCHIVE_BEFORE_RESTORE: 'dsa-archive-before-restore',
     ARCHIVE_SLOTS: 'dsa-archive-slots',        // 手动存档槽位列表
     SETTINGS: 'dsa-settings',                  // 设置板块偏好
     LAST_ROUTE: 'dsa-last-route',              // 上次浏览位置（路由 + 参数）
@@ -44,7 +46,6 @@ const APP_CONSTANTS = {
     VIZ_SPEED: 1,
     VIZ_SIZE: 10,
     QUIZ_COUNT: 10,
-    QUIZ_TIME_LIMIT: 300, // seconds
   },
 
   // Algorithm categories

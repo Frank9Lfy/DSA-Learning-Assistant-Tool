@@ -730,3 +730,15 @@
   background: linear-gradient(135deg, #1a3a2a, #1e3a2e);
   color: #a6e3a1;
 }
+.judge-text-editor {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 400px;
+  padding: 12px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: 0.95rem/1.5 var(--font-mono, monospace);
+  white-space: pre;
+  resize: vertical;
+}

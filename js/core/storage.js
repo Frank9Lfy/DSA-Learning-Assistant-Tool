@@ -27,8 +27,10 @@ const Storage = {
   set(key, value) {
     try {
       localStorage.setItem(key, JSON.stringify(value));
+      return true;
     } catch (err) {
       console.warn('Storage write failed:', err);
+      return false;
     }
   },
 
@@ -37,7 +39,12 @@ const Storage = {
    * @param {string} key - Storage key
    */
   remove(key) {
-    localStorage.removeItem(key);
+    try {
+      localStorage.removeItem(key);
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   /**

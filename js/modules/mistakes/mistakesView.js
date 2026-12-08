@@ -18,6 +18,7 @@ const MistakesView = (() => {
 
     const st = MistakeEngine.stats();
     const filtered = MistakeEngine.getFiltered(chapterFilter, difficultyFilter);
+    const unavailable = MistakeEngine.getRecords().filter(rec => !MistakeEngine.getQuestionById(rec.id));
 
     let html = '';
 
@@ -27,7 +28,7 @@ const MistakesView = (() => {
         <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:12px">
           <h3 style="margin:0">📕 错题本</h3>
           <span class="text-sm text-muted">共收藏 <b style="color:var(--accent-primary)">${st.total}</b> 道错题
-          （easy ${st.byDifficulty.easy} · medium ${st.byDifficulty.medium} · hard ${st.byDifficulty.hard}）</span>
+          （简单 ${st.byDifficulty.easy} · 中等 ${st.byDifficulty.medium} · 困难 ${st.byDifficulty.hard}）</span>
         </div>
         <div class="mbook-chips" style="display:flex;gap:6px;flex-wrap:wrap">
           ${renderChapterChips(st)}
@@ -90,7 +91,25 @@ const MistakesView = (() => {
       html += '</div>';
     }
 
+    if (unavailable.length) {
+      html += `<details class="card" style="margin-top:12px;padding:14px">
+        <summary>${unavailable.length} 条旧记录对应的题目已下架或缺失</summary>
+        ${unavailable.map(rec => `<div class="set-row">
+          <span>${DOM.escapeHtml(rec.id)}</span>
+          <button class="btn btn-outline btn-sm" data-mistake-action="remove" data-question-id="${DOM.escapeHtml(rec.id)}">移除记录</button>
+        </div>`).join('')}
+      </details>`;
+    }
     container.innerHTML = html;
+
+    const actions = {
+      start: button => startRedo(button.dataset.questionId),
+      answer: button => answerRedo(button.dataset.questionId, Number(button.dataset.answer)),
+      remove: button => removeOne(button.dataset.questionId),
+    };
+    DOM.$$('[data-mistake-action]', container).forEach(button => {
+      button.addEventListener('click', () => actions[button.dataset.mistakeAction](button));
+    });
 
     const diffSelect = DOM.$('#mbook-diff-filter');
     if (diffSelect) {
@@ -113,19 +132,16 @@ const MistakesView = (() => {
 
   function renderMistakeCard(rec, index) {
     const q = MistakeEngine.getQuestionById(rec.id);
-    if (!q) {
-      return `<div class="card mbook-item" style="padding:14px;margin-bottom:10px">
-        <span class="text-muted">题目数据缺失（id: ${DOM.escapeHtml(rec.id)}）
-          <button class="btn btn-outline btn-sm" onclick="MistakesView.removeOne('${rec.id}')">移除</button></span>
-      </div>`;
-    }
+    if (!q) return '';
 
     const chapter = CHAPTERS.find(c => c.id === q.chapter);
     const timeStr = new Date(rec.lastTime).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const redoing = redoId === rec.id;
+    const canAnswer = redoing && !redoAnswered;
+    const questionId = DOM.escapeHtml(rec.id);
+    const previousAnswer = MistakeEngine.getPreviousAnswer(rec, q);
 
     let optionsHtml = '';
-    const showing = redoing ? (redoAnswered && redoAnswered.id === rec.id) : true;
     q.options.forEach((opt, oi) => {
       let style = `border:1px solid var(--border-light);background:var(--bg-card);color:var(--text-primary)`;
       let icon = '';
@@ -134,24 +150,23 @@ const MistakesView = (() => {
           if (oi === q.answer) { style = 'border:1px solid var(--accent-success);background:rgba(46,204,113,.12)'; icon = ' ✅'; }
           else if (oi === redoAnswered.selected) { style = 'border:1px solid var(--accent-danger);background:rgba(231,76,60,.12)'; icon = ' ❌'; }
         }
-      } else if (oi === rec.userAnswer) {
+      } else if (oi === previousAnswer) {
         style = 'border:1px solid var(--accent-danger);background:rgba(231,76,60,.12)'; icon = ' ← 你上次选的';
       }
-      const click = redoing && !(redoAnswered && redoAnswered.id === rec.id)
-        ? ` onclick="MistakesView.answerRedo('${rec.id}', ${oi})" style="cursor:pointer;${style}"`
-        : ` style="${style}"`;
+      const click = canAnswer
+        ? ` data-mistake-action="answer" data-question-id="${questionId}" data-answer="${oi}"`
+        : '';
+      const tag = canAnswer ? 'button' : 'div';
       optionsHtml += `
-        <div class="mbook-opt" ${click}>
+        <${tag} class="mbook-opt" ${click} style="${style};text-align:left">
           <b>${String.fromCharCode(65 + oi)}.</b> ${DOM.escapeHtml(opt)}${icon ? `<span class="text-sm">${icon}</span>` : ''}
-        </div>`;
+        </${tag}>`;
     });
 
     const redoArea = redoing
       ? `<div class="text-sm text-muted" style="margin-top:8px">
            ${redoAnswered && redoAnswered.id === rec.id
-             ? (redoAnswered.selected === q.answer
-                 ? '🎉 答对了！已自动从错题本移除。'
-                 : '❌ 还是错了，正确答案已标绿，题目保留在错题本中。')
+             ? '❌ 还是错了，正确答案已标绿，题目保留在错题本中。'
              : '👆 点击选项作答，答对自动移出错题本'}
          </div>`
       : '';
@@ -175,8 +190,8 @@ const MistakesView = (() => {
             ${redoing ? '<button class="btn btn-outline btn-sm" onclick="MistakesView.cancelRedo()" style="margin-left:8px">收起</button>' : ''}
           </div>
           <div style="display:flex;gap:6px">
-            <button class="btn btn-outline btn-sm" onclick="MistakesView.startRedo('${rec.id}')">✏️ 重做</button>
-            <button class="btn btn-outline btn-sm" onclick="MistakesView.removeOne('${rec.id}')">移除</button>
+            <button class="btn btn-outline btn-sm" data-mistake-action="start" data-question-id="${questionId}">✏️ 重做</button>
+            <button class="btn btn-outline btn-sm" data-mistake-action="remove" data-question-id="${questionId}">移除</button>
           </div>
         </div>
       </div>
@@ -205,6 +220,9 @@ const MistakesView = (() => {
     redoAnswered = { id, selected };
     if (selected === q.answer) {
       MistakeEngine.remove(id);
+      redoId = null;
+      redoAnswered = null;
+      DOM.toast('答对了，已从错题本移除', 'success');
     } else {
       MistakeEngine.recordWrong(q, selected, 'redo');
     }
@@ -249,8 +267,7 @@ const MistakesView = (() => {
   }
 
   function exportBook() {
-    const records = MistakeEngine.getRecords();
-    if (!records.length) { DOM.toast('错题本是空的，没有可导出的内容', 'warning'); return; }
+    if (!MistakeEngine.getFiltered().length) { DOM.toast('没有可导出的题目', 'warning'); return; }
     const json = MistakeEngine.exportJSON();
     // 下载文件
     try {

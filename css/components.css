@@ -478,6 +478,10 @@
   cursor: pointer;
   transition: all var(--transition-fast);
   background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .quiz-option:hover {

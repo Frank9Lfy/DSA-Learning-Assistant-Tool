@@ -682,7 +682,7 @@ const CourseViz = (() => {
     function heapInsert(arr) {
         // 前缀先用筛选法建成最小堆（保证演示基座是合法堆，末步才可宣称“堆性质保持”），
         // 再把最后一个值作为新元素插入，演示上滤过程
-        const heap = arr.slice(0, Math.max(2, arr.length - 1));
+        const heap = arr.slice(0, -1);
         const n0 = heap.length;
         for (let i = Math.floor(n0 / 2) - 1; i >= 0; i--) {
             let cur = i;
@@ -1183,10 +1183,12 @@ const CourseViz = (() => {
     function glParseSpec(str) {
         const s = String(str || '').replace(/\s+/g, '');
         if (!s) throw new Error('广义表不能为空');
-        let i = 0, atoms = 0, nest = 0, maxNest = 0;
+        let i = 0, atoms = 0, nest = 0;
         function list() {
             if (s[i] !== '(') throw new Error('应以 "(" 开始');
-            i++; nest++; if (nest > maxNest) maxNest = nest;
+            i++;
+            nest++;
+            if (nest > 4) throw new Error('嵌套过深（最多 4 层括号）');
             const out = [];
             if (s[i] === ')') { i++; nest--; return out; }
             for (; ;) {
@@ -1210,7 +1212,6 @@ const CourseViz = (() => {
         }
         const spec = list();
         if (i !== s.length) throw new Error('末尾有多余字符：' + s.slice(i));
-        if (maxNest > 4) throw new Error('嵌套过深（最多 4 层括号）');
         return spec;
     }
 

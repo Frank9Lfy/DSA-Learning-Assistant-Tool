@@ -4,35 +4,7 @@
    ======================================== */
 
 const QuizModule = (() => {
-  let initialized = false;
-
   return {
-    /**
-     * Initialize the Quiz module
-     */
-    init() {
-      if (initialized) return;
-      initialized = true;
-
-      // Initialize quiz view
-      QuizView.init();
-
-      // Register route handler
-      if (typeof Router !== 'undefined' && Router.register) {
-        Router.register('quiz', () => {
-          QuizView.init();
-        });
-      }
-
-      // Listen for route events
-      EventBus.on('route:quiz', () => {
-        // Re-cache elements in case they were re-rendered
-        // QuizView.init() handles this
-      });
-
-      console.log('[Quiz] Module initialized');
-    },
-
     /**
      * Get quiz history from storage
      * @returns {Object[]}
@@ -71,14 +43,4 @@ const QuizModule = (() => {
   };
 })();
 
-// Auto-init when script loads
-document.addEventListener('DOMContentLoaded', () => {
-  QuizModule.init();
-});
-
-// Legacy Router registration (backward compatibility)
-if (typeof Router !== 'undefined' && Router.register) {
-  Router.register('quiz', () => {
-    QuizView.init();
-  });
-}
+Router.register(APP_CONSTANTS.ROUTES.QUIZ, QuizView.init);

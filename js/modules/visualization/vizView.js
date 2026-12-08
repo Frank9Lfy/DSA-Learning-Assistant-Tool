@@ -122,26 +122,26 @@
          * 该值，或默默钳制（图>10、顺序表>12 等），滑杆形同虚设——现已逐一修正。
          */
         sliderSpec: {
-            sort:      { min: 4, max: 30, unit: '元素' },
-            list:      { min: 4, max: 30, unit: '结点' },
-            tree:      { min: 4, max: 30, unit: '结点' },
-            search:    { min: 4, max: 30, unit: '元素' },
+            sort:      { min: 1, max: 30, unit: '元素' },
+            list:      { min: 1, max: 30, unit: '结点' },
+            tree:      { min: 1, max: 30, unit: '结点' },
+            search:    { min: 1, max: 30, unit: '元素' },
             graph:     { min: 2, max: 10, unit: '顶点' },
-            seqlist:   { min: 4, max: 12, unit: '元素' },
+            seqlist:   { min: 1, max: 12, unit: '元素' },
             queue:     { min: 3, max: 8,  unit: '容量' },
             stackexpr: { min: 2, max: 8,  unit: '操作数' },
             hanoi:     { min: 3, max: 6,  unit: '盘子' },
-            tree2:     { min: 3, max: 9,  unit: '结点' },
-            heap:      { min: 4, max: 10, unit: '元素' },
-            huffman:   { min: 4, max: 8,  unit: '权值' },
-            avl:       { min: 3, max: 12, unit: '关键字' },
-            hash:      { min: 3, max: 9,  unit: '关键字' },
+            tree2:     { min: 1, max: 9,  unit: '结点' },
+            heap:      { min: 1, max: 10, unit: '元素' },
+            huffman:   { min: 1, max: 8,  unit: '权值' },
+            avl:       { min: 1, max: 12, unit: '关键字' },
+            hash:      { min: 1, max: 9,  unit: '关键字' },
             topo:      { min: 4, max: 8,  unit: '顶点' },
             dp:        { min: 4, max: 14, unit: '规模' },
-            string:    { min: 5, max: 30, unit: '主串长度' },
-            sparse:    { min: 4, max: 16, unit: '非零元' },
-            ortho:     { min: 4, max: 16, unit: '非零元' },
-            btree:     { min: 3, max: 8,  unit: '关键字' },
+            string:    { min: 1, max: 30, unit: '主串长度' },
+            sparse:    { min: 1, max: 16, unit: '非零元' },
+            ortho:     { min: 1, max: 16, unit: '非零元' },
+            btree:     { min: 1, max: 8,  unit: '关键字' },
             glist:     { min: 3, max: 9,  unit: '原子' },
         },
 
@@ -413,27 +413,27 @@
                         break;
                     }
                     case 'search': {
-                        const sortedData = this.currentData.slice().sort((a, b) => a - b);
+                        const data = algo.fn === 'binarySearch'
+                            ? this.currentData.slice().sort((a, b) => a - b) : this.currentData;
                         // 查找目标是随机参数：保存以支持状态恢复复现同一序列
-                        if (this.currentSearchTarget == null || sortedData.indexOf(this.currentSearchTarget) === -1) {
-                            this.currentSearchTarget = sortedData[Math.floor(Math.random() * sortedData.length)];
+                        if (this.currentSearchTarget == null || !data.includes(this.currentSearchTarget)) {
+                            this.currentSearchTarget = data[Math.floor(Math.random() * data.length)];
                         }
                         const target = this.currentSearchTarget;
-                        if (this.currentData.join(',') !== sortedData.join(',')) {
-                            DOM.toast('查找演示要求数据有序，已自动排序', 'info');
+                        if (!this._restoring && this.currentData.join(',') !== data.join(',')) {
+                            DOM.toast('二分查找按排序后的数据演示', 'info');
                         }
                         if (algo.fn === 'linearSearch') {
-                            rawSteps = SearchViz.linearSearch(sortedData, target);
+                            rawSteps = SearchViz.linearSearch(data, target);
                         } else if (algo.fn === 'binarySearch') {
-                            rawSteps = SearchViz.binarySearch(sortedData, target);
+                            rawSteps = SearchViz.binarySearch(data, target);
                         }
-                        this.currentData = sortedData;
                         break;
                     }
                     // ── 以下为 courseViz 提供的教学配套算法 ──
                     case 'seqlist': {
                         const a = this.currentData.slice(0, 12);
-                        const pos = Math.max(0, Math.floor(a.length / 2) - (algo.fn === 'arrayDelete' ? 0 : 0));
+                        const pos = Math.floor(a.length / 2);
                         if (algo.fn === 'arrayInsert') {
                             if (this.currentSeqVal == null) {
                                 this.currentSeqVal = Math.floor(Math.random() * 90) + 10;
@@ -625,9 +625,7 @@
 
         _saveVizState() {
             if (!this.currentAlgo) return;
-            try {
-                localStorage.setItem(this._vizStateKey(), JSON.stringify(this._collectVizState()));
-            } catch (e) { /* localStorage 满或不可用时静默放弃，不影响使用 */ }
+            Storage.set(this._vizStateKey(), this._collectVizState());
         },
 
         /**
@@ -640,7 +638,7 @@
                 saved = JSON.parse(localStorage.getItem(this._vizStateKey()) || 'null');
             } catch (e) { saved = null; }
             if (!saved || typeof saved !== 'object') return false;
-            const algo = this.algorithms[saved.algo] ? saved.algo : null;
+            const algo = Object.prototype.hasOwnProperty.call(this.algorithms, saved.algo) ? saved.algo : null;
             if (!algo) return false;
 
             // 恢复控件与数据字段
@@ -651,11 +649,12 @@
                 speedSlider.value = String(saved.speed);
                 this.animator.setSpeed(saved.speed);
             }
+            this.currentAlgo = algo;
+            this.currentCategory = this.algorithms[algo].category;
+            this._applySliderSpec();
             const sizeSlider = document.getElementById('viz-size');
             if (sizeSlider && Number.isInteger(saved.size)) sizeSlider.value = String(saved.size);
 
-            this.currentAlgo = algo;
-            this.currentCategory = this.algorithms[algo].category;
             this.currentData = Array.isArray(saved.data) && saved.data.every(v => typeof v === 'number' && isFinite(v))
                 ? saved.data : null;
             this.currentStrings = saved.strings || null;
@@ -687,7 +686,7 @@
             this._restoring = true;
             try {
                 this.loadAlgorithm(algo);
-                const target = typeof saved.step === 'number' ? saved.step : 0;
+                const target = Number.isInteger(saved.step) ? saved.step : 0;
                 if (this.animator.steps.length > 0) {
                     this.animator.currentStep = Math.max(0, Math.min(target, this.animator.steps.length - 1));
                     // 计数器由 runStep 查前缀计数表自动恢复（数据一致 ⇒ 计数一致）；
@@ -701,7 +700,7 @@
             } finally {
                 this._restoring = false;
             }
-            return true;
+            return this.animator.steps.length > 0;
         },
 
         /**
@@ -826,7 +825,7 @@
 
             // ── courseViz 各类别 ──
             if (this.currentCategory === 'seqlist') {
-                this.currentData = Array.from({ length: Math.max(4, Math.min(12, size)) }, () => Math.floor(Math.random() * 90) + 10);
+                this.currentData = Array.from({ length: size }, () => Math.floor(Math.random() * 90) + 10);
                 return;
             }
             if (this.currentCategory === 'queue') {
@@ -835,14 +834,12 @@
                 return;
             }
             if (this.currentCategory === 'heap') {
-                this.currentData = Array.from({ length: Math.max(4, Math.min(10, size)) }, () => Math.floor(Math.random() * 90) + 10);
+                this.currentData = Array.from({ length: size }, () => Math.floor(Math.random() * 90) + 10);
                 return;
             }
-            if (this.currentCategory === 'avl' || this.currentCategory === 'btree') {
-                const cap = this.currentCategory === 'avl' ? 12 : 8;
-                const len = Math.max(3, Math.min(cap, size));
+            if (['tree', 'tree2', 'avl', 'btree'].includes(this.currentCategory)) {
                 const seen = {}, a = [];
-                while (a.length < len && a.length < 99) {
+                while (a.length < size) {
                     const v = Math.floor(Math.random() * 99) + 1;
                     if (!seen[v]) { seen[v] = 1; a.push(v); }
                 }
@@ -851,13 +848,12 @@
             }
             if (this.currentCategory === 'huffman') {
                 // 滑杆值 = 权值个数（4~8）
-                const len = Math.max(4, Math.min(8, size));
-                this.currentData = Array.from({ length: len }, () => Math.floor(Math.random() * 19) + 1);
+                this.currentData = Array.from({ length: size }, () => Math.floor(Math.random() * 19) + 1);
                 return;
             }
             if (this.currentCategory === 'hash') {
                 // 滑杆值 = 关键字个数（3~9）；表长 = 关键字数 + 8（11~17），冲突概率随规模上升
-                const n = Math.max(3, Math.min(9, size));
+                const n = size;
                 this.currentHashM = Math.max(11, Math.min(17, n + 8));
                 const seen = {}, a = [];
                 while (a.length < n && a.length < 99) {
@@ -919,8 +915,8 @@
          */
         _randomStrings(size) {
             const s0 = typeof size === 'number' ? size : 15;
-            const tLen = Math.max(8, Math.min(30, s0));                    // 滑杆值 = 主串长度
-            const pLen = Math.max(3, Math.min(12, Math.round(s0 * 0.4)));  // 5→3, 15→6, 30→12
+            const tLen = Math.max(1, Math.min(30, s0));
+            const pLen = Math.min(tLen, Math.max(3, Math.min(12, Math.round(s0 * 0.4))));
             return this._randomStringsOf(tLen, pLen);
         },
 
@@ -976,7 +972,7 @@
          */
         _randomTriples(size) {
             const s0 = typeof size === 'number' ? size : 8;
-            const count = Math.max(4, Math.min(16, s0));
+            const count = Math.max(1, Math.min(16, s0));
             const rows = 4 + Math.floor(Math.random() * 3);   // 4~6
             const cols = 5 + Math.floor(Math.random() * 3);   // 5~7
             const seen = {};
@@ -1042,9 +1038,9 @@
             const slider = document.getElementById('viz-size');
             if (!slider) return false;
             const spec = this.sliderSpec[this.currentCategory] || { min: 4, max: 30 };
+            const v = parseInt(slider.value, 10);
             slider.min = String(spec.min);
             slider.max = String(spec.max);
-            const v = parseInt(slider.value, 10);
             const clamped = Math.max(spec.min, Math.min(spec.max, isNaN(v) ? spec.min : v));
             const changed = clamped !== v;
             if (changed) slider.value = String(clamped);
@@ -1192,7 +1188,7 @@
             }
 
             // 数值类：顺序表 / 堆 / 哈夫曼 / AVL / B 树 / 散列
-            const caps = { seqlist: 12, heap: 10, avl: 12, btree: 8, huffman: 8, hash: 9 };
+            const caps = { seqlist: 12, tree2: 9, heap: 10, avl: 12, btree: 8, huffman: 8, hash: 9 };
             const cap = caps[this.currentCategory] || 30;
             const catName = { seqlist: '顺序表', heap: '堆', avl: 'AVL 树', btree: 'B 树', huffman: '哈夫曼权值', hash: '散列关键字' }[this.currentCategory] || '数据';
             const input = prompt(
@@ -1222,7 +1218,7 @@
             // 滑杆与实际数据规模保持一致（自定义后拖动滑杆会重新随机生成）
             const sizeSlider = document.getElementById('viz-size');
             if (sizeSlider) {
-                sizeSlider.value = Math.max(parseInt(sizeSlider.min, 10) || 1, parsed.values.length);
+                sizeSlider.value = this.currentData.length;
                 this._updateLabels();
             }
 
@@ -1268,15 +1264,28 @@
             if (!s) { alert('表达式不能为空'); return; }
             if (s.length > 24) { alert('表达式过长（最多 24 个字符）'); return; }
             if (/[^a-zA-Z0-9+\-*/()]/.test(s)) { alert('存在不支持的字符（只允许字母/数字/+-*/和括号）'); return; }
-            // 括号配对检查
             let depth = 0;
+            let expectingOperand = true;
+            let operandCount = 0;
             for (const ch of s) {
-                if (ch === '(') depth++;
-                else if (ch === ')') { depth--; if (depth < 0) { alert('括号不匹配：多余的右括号'); return; } }
+                if (expectingOperand && ch === '(') {
+                    depth++;
+                } else if (!expectingOperand && ch === ')' && depth > 0) {
+                    depth--;
+                } else if (expectingOperand && /[a-zA-Z0-9]/.test(ch)) {
+                    expectingOperand = false;
+                    operandCount++;
+                } else if (!expectingOperand && /[+\-*/]/.test(ch)) {
+                    expectingOperand = true;
+                } else {
+                    alert('请检查运算符、操作数和括号的顺序');
+                    return;
+                }
             }
-            if (depth !== 0) { alert('括号不匹配：左括号未闭合'); return; }
-            if (!/[a-zA-Z0-9]/.test(s)) { alert('表达式中没有操作数'); return; }
+            if (depth !== 0 || expectingOperand) { alert('表达式末尾缺少操作数或右括号'); return; }
+            if (operandCount < 2 || operandCount > 8) { alert('请输入 2 至 8 个操作数'); return; }
             this.currentExpr = s;
+            document.getElementById('viz-size').value = operandCount;
             if (this.currentAlgo) this.loadAlgorithm(this.currentAlgo);
         },
 
@@ -1286,8 +1295,8 @@
         _showCustomHanoi() {
             const input = prompt('请输入盘子数（3~6，移动次数为 2^n - 1）：', String(this.currentHanoiN || 4));
             if (input === null) return;
-            const n = parseInt(input, 10);
-            if (isNaN(n) || n < 3 || n > 6) { alert('请输入 3~6 之间的整数'); return; }
+            if (!/^[3-6]$/.test(input.trim())) { alert('请输入 3~6 之间的整数'); return; }
+            const n = Number(input);
             this.currentHanoiN = n;
             // 滑杆值 = 盘子数（量程 3~6，直接同步）
             const sizeSlider = document.getElementById('viz-size');
@@ -1304,8 +1313,8 @@
                 const input = prompt('请输入两个串 X,Y（英文逗号分隔，各 ≤ 8 字符）：',
                     (this.currentStrings ? this.currentStrings.T + ',' + this.currentStrings.P : 'xyxxz,zxzyyz'));
                 if (input === null) return;
-                const parts = String(input).split(/[,，]/).map(s => s.replace(/\s+/g, ''));
-                if (!parts[0] || !parts[1]) { alert('请输入两段非空字符'); return; }
+                const parts = String(input).split(/[,，]/).map(s => s.trim());
+                if (parts.length !== 2 || !parts[0] || !parts[1]) { alert('请输入两段非空字符'); return; }
                 if (parts[0].length > 8 || parts[1].length > 8) { alert('串过长（各最多 8 个字符）'); return; }
                 this.currentStrings = { T: parts[0], P: parts[1] };
             } else {
@@ -1471,6 +1480,7 @@
                 return;
             }
             this.currentStrings = { T: parsed.T, P: parsed.P };
+            document.getElementById('viz-size').value = parsed.T.length;
             if (this.currentAlgo) {
                 this.loadAlgorithm(this.currentAlgo);
             }
@@ -1482,10 +1492,10 @@
          * @returns {{ok:boolean, T?:string, P?:string, msg?:string}}
          */
         _parseKmpInput(input) {
-            const parts = String(input || '').split(/[,，]/).map(s => s.replace(/\s+/g, ''));
+            const parts = String(input || '').split(/[,，]/).map(s => s.trim());
             const T = parts[0] || '';
             const P = parts[1] || '';
-            if (!T || !P) {
+            if (parts.length !== 2 || !T || !P) {
                 return { ok: false, msg: '请按 "主串,模式串" 格式输入两段非空字符' };
             }
             if (T.length > 30) {
@@ -1515,6 +1525,7 @@
                 return;
             }
             this.currentTriples = { rows: parsed.rows, cols: parsed.cols, triples: parsed.triples };
+            document.getElementById('viz-size').value = parsed.triples.length;
             if (this.currentAlgo) {
                 this.loadAlgorithm(this.currentAlgo);
             }
@@ -1530,12 +1541,11 @@
             if (tokens.length === 0 || tokens.length % 3 !== 0) {
                 return { ok: false, msg: '请按 "行,列,值" 三数一组输入非零元' };
             }
-            const nums = tokens.map(s => parseInt(s, 10));
-            for (let t = 0; t < nums.length; t++) {
-                if (isNaN(nums[t])) {
-                    return { ok: false, msg: '存在无法识别的数字：' + tokens[t] };
-                }
+            const badNumber = tokens.find(token => !/^-?\d+$/.test(token) || !Number.isSafeInteger(Number(token)));
+            if (badNumber !== undefined) {
+                return { ok: false, msg: '存在无法识别的整数：' + badNumber };
             }
+            const nums = tokens.map(Number);
             const seen = {};
             const triples = [];
             for (let i = 0; i < nums.length; i += 3) {
@@ -1550,7 +1560,7 @@
                     return { ok: false, msg: '稀疏矩阵只存非零元，值不能为 0：(' + r + ',' + c + ',' + v + ')' };
                 }
                 const key = r + ',' + c;
-                if (seen[key]) continue; // 同一位置重复输入时保留第一个
+                if (seen[key]) return { ok: false, msg: '同一位置重复输入：(' + key + ')' };
                 seen[key] = true;
                 triples.push({ r: r, c: c, v: v });
             }

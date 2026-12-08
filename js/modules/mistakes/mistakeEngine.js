@@ -5,31 +5,37 @@
    ======================================== */
 
 const MistakeEngine = (() => {
+  const bank = new Map(QUESTIONS.map(question => [question.id, question]));
   // ─── 存取 ───────────────────────────────────────────────────────
 
   function getRecords() {
-    return Storage.get(APP_CONSTANTS.STORAGE_KEYS.MISTAKE_BOOK, []);
+    const records = Storage.get(APP_CONSTANTS.STORAGE_KEYS.MISTAKE_BOOK, []);
+    return Array.isArray(records) ? records.filter(r => r && typeof r.id === 'string') : [];
   }
 
   function saveRecords(records) {
     Storage.set(APP_CONSTANTS.STORAGE_KEYS.MISTAKE_BOOK, records);
   }
 
-  function getCustomQuestions() {
-    return Storage.get('dsa-mistake-custom-questions', []);
+  function getCustomQuestions(questions = Storage.get(APP_CONSTANTS.STORAGE_KEYS.MISTAKE_CUSTOM_QUESTIONS, [])) {
+    if (!Array.isArray(questions)) return [];
+    return questions.filter(q => q && typeof q.id === 'string').map(({ source, ...question }) => question);
   }
 
   function saveCustomQuestions(list) {
-    Storage.set('dsa-mistake-custom-questions', list);
+    Storage.set(APP_CONSTANTS.STORAGE_KEYS.MISTAKE_CUSTOM_QUESTIONS, list);
   }
 
   // ─── 题目解析 ───────────────────────────────────────────────────
 
   /** 按 id 在内置题库与导入题库中查找完整题目 */
   function getQuestionById(id) {
-    const inBank = QUESTIONS.find(q => q.id === id);
-    if (inBank) return inBank;
-    return getCustomQuestions().find(q => q.id === id) || null;
+    return bank.get(id) || getCustomQuestions().find(q => q.id === id && !validateQuestion(q)) || null;
+  }
+
+  function getPreviousAnswer(record, question) {
+    if (bank.has(question.id) && record.bankRevision !== QUESTION_BANK_REVISION) return null;
+    return record.userAnswer;
   }
 
   // ─── 记录维护 ───────────────────────────────────────────────────
@@ -45,15 +51,19 @@ const MistakeEngine = (() => {
     const records = getRecords();
     const now = Date.now();
     const existing = records.find(r => r.id === question.id);
+    const answer = userAnswer ?? null;
+    const bankRevision = bank.has(question.id) ? QUESTION_BANK_REVISION : undefined;
     if (existing) {
-      existing.wrongCount += 1;
+      existing.wrongCount = (Number(existing.wrongCount) || 0) + 1;
       existing.lastTime = now;
-      existing.userAnswer = userAnswer;
+      existing.userAnswer = answer;
+      existing.bankRevision = bankRevision;
       existing.source = source || existing.source;
     } else {
       records.unshift({
         id: question.id,
-        userAnswer: userAnswer === undefined ? null : userAnswer,
+        userAnswer: answer,
+        bankRevision,
         wrongCount: 1,
         firstTime: now,
         lastTime: now,
@@ -102,7 +112,7 @@ const MistakeEngine = (() => {
 
   // ─── 校验与导入导出 ─────────────────────────────────────────────
 
-  const validChapters = () => CHAPTERS.map(c => c.id);
+  const validChapters = CHAPTERS.map(c => c.id);
 
   // 导入限制：防止超大输入卡死页面或撑爆 localStorage 配额
   const MAX_IMPORT_TEXT = 2 * 1024 * 1024;    // 单次导入文本上限 2MB
@@ -123,13 +133,13 @@ const MistakeEngine = (() => {
     if (q.question.length > LIMITS.question) return '题干过长（最多 ' + LIMITS.question + ' 字符，当前 ' + q.question.length + '）';
     if (!Array.isArray(q.options) || q.options.length < 2) return 'options 至少 2 个选项';
     if (q.options.length > LIMITS.options) return '选项过多（最多 ' + LIMITS.options + ' 个）';
-    if (q.options.some(o => typeof o !== 'string')) return '选项必须都是字符串';
+    if (q.options.some(o => typeof o !== 'string' || !o.trim())) return '选项必须是非空字符串';
     const longOpt = q.options.findIndex(o => o.length > LIMITS.option);
     if (longOpt !== -1) return '第 ' + (longOpt + 1) + ' 个选项过长（最多 ' + LIMITS.option + ' 字符）';
     if (!Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.options.length) {
       return 'answer 必须是选项索引（0 ~ ' + (q.options.length - 1) + '）';
     }
-    if (!validChapters().includes(q.chapter)) return 'chapter 必须是 ' + validChapters().join('/') + ' 之一';
+    if (!validChapters.includes(q.chapter)) return 'chapter 必须是 ' + validChapters.join('/') + ' 之一';
     const diff = q.difficulty || 'medium';
     if (!['easy', 'medium', 'hard'].includes(diff)) return 'difficulty 必须是 easy/medium/hard';
     if (q.explanation !== undefined && typeof q.explanation !== 'string') return 'explanation 必须是字符串';
@@ -137,7 +147,16 @@ const MistakeEngine = (() => {
       return '解析过长（最多 ' + LIMITS.explanation + ' 字符）';
     }
     if (q.id !== undefined && typeof q.id !== 'string') return 'id 必须是字符串（省略则自动编号）';
+    if (q.seconds !== undefined && !(Number.isInteger(q.seconds) && q.seconds >= 15 && q.seconds <= 300)) {
+      return 'seconds 必须是 15 至 300 之间的整数';
+    }
     return null;
+  }
+
+  function sameQuestion(a, b) {
+    return a.chapter === b.chapter && a.question === b.question && a.answer === b.answer
+      && Array.isArray(a.options) && a.options.length === b.options.length
+      && a.options.every((option, index) => option === b.options[index]);
   }
 
   /**
@@ -180,18 +199,26 @@ const MistakeEngine = (() => {
     }
 
     const customs = getCustomQuestions();
+    const allQuestions = new Map([...customs.map(q => [q.id, q]), ...bank]);
     const records = getRecords();
+    const recordedIds = new Set(records.map(r => r.id));
     let seq = Date.now();
+
+    function addRecord(id) {
+      if (recordedIds.has(id)) { result.skipped++; return; }
+      const time = Date.now();
+      records.unshift({ id, userAnswer: null, wrongCount: 1, firstTime: time, lastTime: time, source: 'manual' });
+      recordedIds.add(id);
+      result.added++;
+    }
 
     data.forEach((item, i) => {
       const tag = '第 ' + (i + 1) + ' 项';
       // 形式2：引用已有题目 id
       if (typeof item === 'string') {
-        const q = getQuestionById(item);
-        if (!q) { result.errors.push(tag + '：id "' + item + '" 在题库中不存在'); return; }
-        if (records.some(r => r.id === q.id)) { result.skipped++; return; }
-        records.unshift({ id: q.id, userAnswer: null, wrongCount: 1, firstTime: Date.now(), lastTime: Date.now(), source: 'manual' });
-        result.added++;
+        const q = allQuestions.get(item);
+        if (!q || validateQuestion(q)) { result.errors.push(tag + '：id "' + item + '" 在题库中不存在或不可用'); return; }
+        addRecord(q.id);
         return;
       }
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
@@ -201,24 +228,25 @@ const MistakeEngine = (() => {
       // 形式1：完整题目对象
       const err = validateQuestion(item);
       if (err) { result.errors.push(tag + '：' + err); return; }
-      let id = item.id;
-      if (!id || getQuestionById(id) || customs.some(c => c.id === id)) {
-        id = 'm-' + seq++; // 无 id 或与现有题/已导入题冲突时重新编号
-      }
       const normalized = {
-        id,
+        id: item.id?.trim(),
         chapter: item.chapter,
         difficulty: item.difficulty || 'medium',
-        type: 'choice',
+        type: item.type === 'code-output' ? item.type : 'choice',
         question: item.question.trim(),
         options: item.options.slice(),
         answer: item.answer,
         explanation: item.explanation || '',
+        seconds: item.seconds,
       };
-      if (!customs.some(c => c.id === id)) customs.push(normalized);
-      if (records.some(r => r.id === id)) { result.skipped++; return; }
-      records.unshift({ id, userAnswer: null, wrongCount: 1, firstTime: Date.now(), lastTime: Date.now(), source: 'manual' });
-      result.added++;
+      const same = [...allQuestions.values()].find(q => sameQuestion(q, normalized));
+      if (same) { addRecord(same.id); return; }
+      while (!normalized.id || recordedIds.has(normalized.id) || allQuestions.has(normalized.id)) {
+        normalized.id = 'm-' + seq++;
+      }
+      allQuestions.set(normalized.id, normalized);
+      customs.push(normalized);
+      addRecord(normalized.id);
     });
 
     saveCustomQuestions(customs);
@@ -270,6 +298,7 @@ const MistakeEngine = (() => {
   return {
     getRecords,
     getQuestionById,
+    getPreviousAnswer,
     getCustomQuestions,
     recordWrong,
     recordFromDetails,

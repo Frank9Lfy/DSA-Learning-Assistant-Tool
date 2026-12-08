@@ -8,8 +8,8 @@
 
 const CodeExecutor = (() => {
   const PISTON_API = 'https://emkc.org/api/v2/piston/execute';
-  const RUNTIMES_API = 'https://emkc.org/api/v2/piston/runtimes';
   const GODBOLT_API = 'https://godbolt.org/api/compiler/g122/compile'; // GCC 12.2, C++17
+  let pistonRequiresAuthorization = false;
 
   /**
    * Execute code (auto fallback: Piston → Godbolt)
@@ -18,21 +18,20 @@ const CodeExecutor = (() => {
    * @param {string} language - Language (default: cpp)
    * @returns {Promise<Object>} Execution result
    */
-  async function execute(code, stdin = '', language = 'cpp') {
-    if (language !== 'cpp') language = 'cpp';
-
+  async function execute(code, stdin = '', language = 'cpp', signal) {
     // ── 通道 1：Piston ──
-    const piston = await executeViaPiston(code, stdin);
+    const piston = pistonRequiresAuthorization ? null : await executeViaPiston(code, stdin, signal);
     // 返回 null 表示"此通道不可用"（认证/限流/服务端/网络问题），走回退；
     // 若代码真的被执行了（哪怕编译错误/运行错误），直接返回其结果。
     if (piston) return piston;
+    if (signal?.aborted) return failed('代码执行请求超时');
 
     // ── 通道 2：Godbolt ──
-    return executeViaGodbolt(code, stdin);
+    return executeViaGodbolt(code, stdin, signal);
   }
 
   // ─── Piston 通道 ────────────────────────────────────────────────
-  async function executeViaPiston(code, stdin) {
+  async function executeViaPiston(code, stdin, signal) {
     const payload = {
       language: 'cpp',
       version: '10.2.0',
@@ -47,10 +46,12 @@ const CodeExecutor = (() => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal,
       });
 
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
+          pistonRequiresAuthorization = true;
           console.warn('[Executor] Piston 需要白名单/API Key（HTTP ' + response.status + '），自动切换 Godbolt。');
         } else if (response.status === 429) {
           console.warn('[Executor] Piston 限流（HTTP 429），自动切换 Godbolt。');
@@ -61,14 +62,18 @@ const CodeExecutor = (() => {
       }
 
       const data = await response.json();
+      const compile = data.compile;
+      const run = data.run;
+      const compileFailed = compile && (compile.signal || (typeof compile.code === 'number' && compile.code !== 0));
+      if (!run && !compileFailed) return null;
       return {
-        stdout: data.run?.stdout || '',
-        stderr: data.run?.stderr || '',
-        code: data.run?.code || 0,
-        signal: data.run?.signal || null,
-        output: data.run?.output || '',
-        compileError: data.compile?.stderr || '',
-        success: !data.compile?.stderr && data.run?.code === 0,
+        stdout: run?.stdout || '',
+        stderr: run?.stderr || '',
+        code: run?.code ?? -1,
+        signal: run?.signal || null,
+        output: run?.output || '',
+        compileError: compileFailed ? (compile.stderr || compile.output || '编译失败') : '',
+        success: !compileFailed && !run?.signal && run?.code === 0,
         engine: 'piston',
       };
     } catch (error) {
@@ -78,7 +83,7 @@ const CodeExecutor = (() => {
   }
 
   // ─── Godbolt 通道 ───────────────────────────────────────────────
-  async function executeViaGodbolt(code, stdin) {
+  async function executeViaGodbolt(code, stdin, signal) {
     const payload = {
       source: code,
       compiler: 'g122',
@@ -97,6 +102,7 @@ const CodeExecutor = (() => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(payload),
+        signal,
       });
 
       if (!response.ok) {
@@ -117,7 +123,7 @@ const CodeExecutor = (() => {
         ? joinLines(data.buildResult.stderr) || '编译失败'
         : '';
 
-      const exitCode = data.code || 0;
+      const exitCode = data.code ?? -1;
       const stdout = joinLines(data.stdout);
       const stderr = joinLines(data.stderr);
 
@@ -128,12 +134,13 @@ const CodeExecutor = (() => {
         signal: data.timedOut ? 'TIMEOUT' : null,
         output: stdout,
         compileError,
-        success: !compileError && data.didExecute && exitCode === 0,
+        success: !compileError && data.didExecute && !data.timedOut && exitCode === 0,
         engine: 'godbolt',
         // 程序在服务器上的真实执行时间（不含编译与网络传输）
         execTimeMs: typeof data.execTime === 'number' ? Math.round(data.execTime) : null,
       };
     } catch (error) {
+      if (signal?.aborted) return failed('代码执行请求超时');
       console.error('[Executor] Godbolt 也失败了：', error.message);
       return failed(
         '代码执行服务不可用。\n\n' +
@@ -157,56 +164,20 @@ const CodeExecutor = (() => {
   }
 
   /**
-   * Check if at least one execution channel is available
-   * @returns {Promise<boolean>}
-   */
-  async function isAvailable() {
-    try {
-      const response = await fetch(RUNTIMES_API, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (response.ok) return true;
-    } catch (error) { /* Piston 不可达，继续探测 Godbolt */ }
-    try {
-      const response = await fetch('https://godbolt.org/api/compilers/c%2B%2B', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      return response.ok;
-    } catch (error) {
-      console.warn('No execution backend available:', error);
-      return false;
-    }
-  }
-
-  /**
    * Execute with timeout protection
    */
   async function executeWithTimeout(code, stdin = '', language = 'cpp', timeoutMs = 20000) {
-    const timeoutPromise = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('执行超时 (' + timeoutMs + 'ms)')), timeoutMs);
-    });
-
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await Promise.race([execute(code, stdin, language), timeoutPromise]);
-    } catch (error) {
-      return {
-        stdout: '',
-        stderr: error.message,
-        code: -1,
-        signal: 'TIMEOUT',
-        output: '',
-        compileError: '',
-        success: false,
-        error: error.message,
-      };
+      return await execute(code, stdin, language, controller.signal);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   return {
     execute,
-    isAvailable,
     executeWithTimeout,
   };
 })();
