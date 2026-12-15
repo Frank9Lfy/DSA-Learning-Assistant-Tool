@@ -136,36 +136,8 @@
           <div class="viz-layout">
             <div id="viz-controls" class="viz-controls">
               <div class="viz-algo-select">
-                <label>选择算法：</label>
-                <select id="viz-algo-selector">
-                  <optgroup label="排序算法">
-                    <option value="bubble-sort">冒泡排序</option>
-                    <option value="selection-sort">选择排序</option>
-                    <option value="insertion-sort">插入排序</option>
-                    <option value="merge-sort">归并排序</option>
-                    <option value="quick-sort">快速排序</option>
-                    <option value="heap-sort">堆排序</option>
-                  </optgroup>
-                  <optgroup label="线性表操作">
-                    <option value="list-insert">链表插入</option>
-                    <option value="list-delete">链表删除</option>
-                    <option value="list-reverse">链表反转</option>
-                  </optgroup>
-                  <optgroup label="树操作">
-                    <option value="bst-insert">BST 插入</option>
-                    <option value="bst-delete">BST 删除</option>
-                    <option value="bst-traverse">BST 遍历</option>
-                  </optgroup>
-                  <optgroup label="图算法">
-                    <option value="graph-bfs">广度优先搜索</option>
-                    <option value="graph-dfs">深度优先搜索</option>
-                    <option value="graph-dijkstra">Dijkstra 最短路径</option>
-                  </optgroup>
-                  <optgroup label="查找算法">
-                    <option value="linear-search">线性查找</option>
-                    <option value="binary-search">二分查找</option>
-                  </optgroup>
-                </select>
+                <label for="viz-algo-selector">选择算法：</label>
+                <select id="viz-algo-selector"></select>
               </div>
               <div class="viz-data-controls">
                 <label>数据规模：</label>
@@ -188,9 +160,18 @@
                 <span>交换次数: <b id="viz-swaps">0</b></span>
                 <span>步骤: <b id="viz-step-count">0</b></span>
               </div>
+              <label class="viz-code-toggle" title="随画布步骤高亮当前语句">
+                <input type="checkbox" id="viz-code-toggle" checked> 显示代码
+              </label>
             </div>
             <div class="viz-canvas-wrap">
-              <canvas id="viz-canvas"></canvas>
+              <div class="viz-main">
+                <div class="viz-canvas-box"><canvas id="viz-canvas"></canvas></div>
+                <aside id="viz-code-panel" class="viz-code-panel visible" aria-label="算法配套代码">
+                  <div class="viz-code-head"></div>
+                  <div class="viz-code-body"></div>
+                </aside>
+              </div>
               <div id="viz-description" class="viz-description"></div>
             </div>
           </div>

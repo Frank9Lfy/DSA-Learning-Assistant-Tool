@@ -52,9 +52,13 @@
          * Start or resume playback
          */
         play() {
-            if (this.isPlaying) return;
+            if (this.isPlaying || !this.steps.length) return;
             if (this.currentStep >= this.steps.length - 1) {
                 this.reset();
+            }
+            if (this.currentStep === 0 && this.steps.length === 1) {
+                if (this._onCompleteCallback) this._onCompleteCallback();
+                return;
             }
             this.isPlaying = true;
             this._lastFrameTime = performance.now();
@@ -66,7 +70,7 @@
          */
         pause() {
             this.isPlaying = false;
-            if (this._rafId) {
+            if (this._rafId !== null) {
                 cancelAnimationFrame(this._rafId);
                 this._rafId = null;
             }
@@ -85,7 +89,8 @@
 
             if (elapsed >= interval) {
                 this._lastFrameTime = now - (elapsed - interval);
-                if (!this.next()) {
+                this.next();
+                if (this.currentStep === this.steps.length - 1) {
                     this.pause();
                     if (this._onCompleteCallback) {
                         this._onCompleteCallback();
@@ -195,13 +200,14 @@
 
         /**
          * Load a pre-built array of steps
-         * @param {Array} stepsArr - Array of {fn, description} objects
+         * @param {Array} stepsArr - 步骤快照，兼容带 fn 的绘制步骤
+         * @param {number} start - 恢复时直接定位，避免先播放并保存第 0 步
          */
-        loadSteps(stepsArr) {
+        loadSteps(stepsArr, start = 0) {
             this.clear();
             this.steps = stepsArr;
             if (this.steps.length > 0) {
-                this.currentStep = 0;
+                this.currentStep = Math.max(0, Math.min(start, this.steps.length - 1));
                 this.runStep();
             }
         }

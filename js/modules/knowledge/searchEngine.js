@@ -8,8 +8,6 @@ const SearchEngine = (() => {
   const invertedIndex = new Map();
   // Document store: id → {title, content, text, chapter}
   const documents = new Map();
-  // Chapter lookup
-  const chapterMap = new Map();
 
   /**
    * Tokenize text into searchable terms
@@ -42,6 +40,11 @@ const SearchEngine = (() => {
     invertedIndex.clear();
     documents.clear();
 
+    const chapterBySection = new Map();
+    for (const chapter of CHAPTERS) {
+      for (const section of chapter.children || []) chapterBySection.set(section.id, chapter);
+    }
+
     // Index all knowledge entries
     Object.entries(KNOWLEDGE).forEach(([id, entry]) => {
       const textContent = (entry.title || '') + ' ' +
@@ -56,7 +59,7 @@ const SearchEngine = (() => {
         complexity: entry.complexity,
         related: entry.related,
         text: textContent,
-        chapter: findChapter(id),
+        chapter: chapterBySection.get(id) || null,
       });
 
       // Build inverted index
@@ -68,30 +71,6 @@ const SearchEngine = (() => {
         invertedIndex.get(token).add(id);
       });
     });
-
-    // Build chapter map
-    CHAPTERS.forEach(ch => {
-      chapterMap.set(ch.id, ch);
-      if (ch.children) {
-        ch.children.forEach(child => {
-          chapterMap.set(child.id, { ...child, parent: ch });
-        });
-      }
-    });
-  }
-
-  /**
-   * Find which chapter a knowledge item belongs to
-   */
-  function findChapter(itemId) {
-    for (const ch of CHAPTERS) {
-      if (ch.children) {
-        for (const child of ch.children) {
-          if (child.id === itemId) return ch;
-        }
-      }
-    }
-    return null;
   }
 
   /**
@@ -126,9 +105,7 @@ const SearchEngine = (() => {
     /**
      * Initialize the search engine
      */
-    init() {
-      buildIndex();
-    },
+    init: buildIndex,
 
     /**
      * Search knowledge base
@@ -145,13 +122,10 @@ const SearchEngine = (() => {
       // Find matching documents
       const candidateIds = new Set();
       queryTokens.forEach(token => {
-        // Exact match
-        if (invertedIndex.has(token)) {
-          invertedIndex.get(token).forEach(id => candidateIds.add(id));
-        }
-        // Prefix/partial match
+        // Keep exact matches first when relevance scores tie.
+        invertedIndex.get(token)?.forEach(id => candidateIds.add(id));
         invertedIndex.forEach((ids, term) => {
-          if (term.includes(token) || token.includes(term)) {
+          if (term !== token && (term.includes(token) || token.includes(term))) {
             ids.forEach(id => candidateIds.add(id));
           }
         });
@@ -165,10 +139,11 @@ const SearchEngine = (() => {
           const doc = documents.get(docId);
           // Generate snippet
           const plainText = doc.text.replace(/\s+/g, ' ');
+          const plainLower = plainText.toLowerCase();
           let snippet = plainText.substring(0, 150);
           // Try to highlight match area
           queryTokens.forEach(token => {
-            const idx = plainText.toLowerCase().indexOf(token);
+            const idx = plainLower.indexOf(token);
             if (idx >= 0) {
               const start = Math.max(0, idx - 30);
               const end = Math.min(plainText.length, idx + token.length + 70);

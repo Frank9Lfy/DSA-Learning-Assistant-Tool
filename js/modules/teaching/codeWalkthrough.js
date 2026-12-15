@@ -11,7 +11,7 @@ const CodeWalkthrough = (() => {
   /**
    * 生成代码走读 HTML
    * @param {string} code - 源代码
-   * @param {Object} explanations - 行号 -> 解释文本
+   * @param {Object|null} explanations - 行号 -> 解释文本，null 表示仅显示代码
    * @returns {string} HTML
    */
   function create(code, explanations = {}) {
@@ -21,7 +21,7 @@ const CodeWalkthrough = (() => {
 
     lines.forEach((line, i) => {
       const n = i + 1;
-      const note = explanations[n];
+      const note = explanations?.[n];
       const hasNote = note ? ' cw-has-note' : '';
       const noteAttr = note ? ` data-note="${DOM.escapeHtml(note)}"` : '';
       html += `<span class="cw-line${hasNote}" data-line="${n}"${noteAttr}>`;
@@ -31,6 +31,7 @@ const CodeWalkthrough = (() => {
     });
 
     html += '</code></pre></div>';
+    if (!explanations) return html + '</div>';
     html += '<div class="cw-note-panel">';
     html += '<span class="cw-note-title">💡 行注释</span>';
     html += '<div class="cw-note-body">点击代码行中有 ● 标记的位置查看解释</div>';
@@ -46,23 +47,27 @@ const CodeWalkthrough = (() => {
    */
   function setActiveLine(container, lineNum) {
     if (!container) return;
-    DOM.$$('.cw-line', container).forEach(el => {
-      el.classList.toggle('cw-active', parseInt(el.dataset.line) === lineNum);
-    });
-    if (lineNum) showNote(container, lineNum);
+    const previous = DOM.$('.cw-active', container);
+    const active = Number.isInteger(lineNum) && lineNum > 0
+      ? DOM.$(`.cw-line[data-line="${lineNum}"]`, container) : null;
+    if (previous !== active) {
+      previous?.classList.remove('cw-active');
+      active?.classList.add('cw-active');
+    }
+    showNote(container, active ? lineNum : null, active);
+    return active;
   }
 
   /**
    * 在注释面板中显示某行的解释
    */
-  function showNote(container, lineNum) {
+  function showNote(container, lineNum, line = DOM.$(`.cw-line[data-line="${lineNum}"]`, container)) {
     const body = DOM.$('.cw-note-body', container);
     if (!body) return;
-    const line = DOM.$(`.cw-line[data-line="${lineNum}"]`, container);
     if (line && line.classList.contains('cw-has-note')) {
       body.innerHTML = `<b>第 ${lineNum} 行：</b>${DOM.escapeHtml(line.dataset.note || '')}`;
     } else {
-      body.innerHTML = `第 ${lineNum} 行暂无注释`;
+      body.textContent = line ? `第 ${lineNum} 行暂无注释` : '点击代码行中有 ● 标记的位置查看解释';
     }
   }
 

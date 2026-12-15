@@ -10,6 +10,9 @@
     // T = "acabaabaabcacaabc"，P = "abaabcac"，next = [-1,0,0,1,1,2,0,1]
     const DEFAULT_STRINGS = { T: 'acabaabaabcacaabc', P: 'abaabcac' };
 
+    const DEFAULT_LCS = { T: 'xyxxz', P: 'zxzyyz' };
+    const DEFAULT_KNAPSACK = { W: 5, items: [{ w: 2, v: 3 }, { w: 3, v: 4 }, { w: 4, v: 5 }] };
+
     // 课件默认稀疏矩阵（Lesson04 4.3.4 示例，6 行 7 列 8 个非零元）
     // num = [1,1,1,2,0,2,1]，cpot = [0,1,2,3,5,5,7]
     const DEFAULT_SPARSE = {
@@ -36,12 +39,9 @@
         comparisonCount: 0,
         swapCount: 0,
         _initialized: false,    // init 重入守卫（Router 每次进入路由都会调用 init）
-        _restoring: false,      // 状态恢复中标记（loadAlgorithm 跳过数据再生）
-        _rawSteps: null,        // 原始步骤元数据（供 onStep 计数与状态恢复）
-
         // 右侧代码面板：默认开启；随 dsa-viz-state 持久化
         codeVisible: true,
-        _codeSpec: null,        // 当前算法的代码片段（{ title, lines }，无则面板退化为占位）
+        _codeSpec: null,        // 当前算法的代码片段
         _codeLibrary: null,     // 各算法模块 code 片段表的汇总缓存
 
         // Algorithm registry
@@ -170,20 +170,10 @@
             // Create animator
             this.animator = new Animator();
 
-            // Setup animator callbacks
-            // 计数不在这里累加，而是查 _buildAnimatorSteps 预计算的前缀计数表：
-            // 播到第 i 步应有的比较/交换次数是确定的，直接赋值即可——
-            // 重绘不经过 onStep 不影响读数；⏮ 后退、播完自动重播、状态恢复
-            // （_restoring）得到的都是该步骤的正确计数，不会重复累加。
-            this.animator.onStep((stepIndex) => {
-                const meta = this._rawSteps ? this._rawSteps[stepIndex] : null;
-                const pc = this._prefixCounts ? this._prefixCounts[stepIndex] : null;
-                if (pc) {
-                    this.comparisonCount = pc.comparisons;
-                    this.swapCount = pc.swaps;
-                }
-                this._updateCounters();
-                this._updateUI(stepIndex, meta);
+            // 播放、单步和恢复均消费同一份快照。纯重绘只调用 render。
+            this.animator.onStep((index, step) => {
+                this.render(step);
+                this._updateUI(index, step);
                 this._saveVizState();
             });
 
@@ -194,18 +184,15 @@
             // Bind events
             this.bindEvents();
 
-            // 动态注入算法选项（含新增的 kmp / sparse-transpose，原有 17 项 value 不变）
             this._injectAlgoOptions();
-
-            // 注入配色图例
             this._injectLegend();
 
-            // 注入右侧代码面板（画布 + 代码并排布局与显隐开关）
-            this._injectCodePanel();
-
-            // 窗口尺寸变化 / 浏览器标签页切回时重绘画布：
-            // canvas.width 赋值（renderer.resize）会清空画布，必须补一次当前步骤的绘制
-            window.addEventListener('resize', DOM.debounce(() => this._redrawCurrentStep(), 150));
+            // 侧栏、代码开关和说明换行均可能改变画布尺寸。只在新尺寸确定后重绘。
+            if (canvas && typeof ResizeObserver !== 'undefined') {
+                new ResizeObserver(() => this._redrawCurrentStep()).observe(canvas.parentElement);
+            } else {
+                window.addEventListener('resize', DOM.debounce(() => this._redrawCurrentStep(), 100));
+            }
 
             // 存档系统采集快照前（archive:flush）兜底落盘可视化状态
             //（正常每步都会 _saveVizState，这里覆盖尚未触发过的边缘场景）
@@ -222,21 +209,10 @@
             });
 
             // 恢复上次会话的可视化状态（算法 / 速度 / 数据 / 步骤位置）
-            const restored = this._restoreVizState();
-
-            if (!restored) {
-                // Generate initial data
+            if (!this._restoreVizState()) {
                 this.generateData();
-
-                // Load first algorithm
-                const selector = document.getElementById('viz-algo-selector');
-                if (selector && selector.value) {
-                    this.loadAlgorithm(selector.value);
-                }
+                this.loadAlgorithm(document.getElementById('viz-algo-selector').value);
             }
-
-            // Update labels
-            this._updateLabels();
         },
 
         /**
@@ -244,62 +220,39 @@
          */
         bindEvents() {
             const playBtn = document.getElementById('viz-play');
-            const prevBtn = document.getElementById('viz-prev');
-            const nextBtn = document.getElementById('viz-next');
-            const resetBtn = document.getElementById('viz-reset');
-            const randomBtn = document.getElementById('viz-random');
+            const codeToggle = document.getElementById('viz-code-toggle');
             const customBtn = document.getElementById('viz-custom');
             const selector = document.getElementById('viz-algo-selector');
             const sizeSlider = document.getElementById('viz-size');
             const speedSlider = document.getElementById('viz-speed');
 
-            if (playBtn) {
-                playBtn.addEventListener('click', () => {
-                    if (this.animator.isPlaying) {
-                        this.animator.pause();
-                        this._updatePlayButton(false);
-                    } else {
-                        this.animator.play();
-                        this._updatePlayButton(true);
-                    }
-                });
-            }
+            playBtn.addEventListener('click', () => {
+                if (this.animator.isPlaying) this.animator.pause();
+                else this.animator.play();
+                this._updatePlayButton(this.animator.isPlaying);
+            });
 
-            if (prevBtn) {
-                prevBtn.addEventListener('click', () => {
+            for (const action of ['prev', 'next', 'reset']) {
+                document.getElementById('viz-' + action).addEventListener('click', () => {
                     this.animator.pause();
                     this._updatePlayButton(false);
-                    this.animator.prev();
+                    this.animator[action]();
                 });
             }
 
-            if (nextBtn) {
-                nextBtn.addEventListener('click', () => {
-                    this.animator.pause();
-                    this._updatePlayButton(false);
-                    this.animator.next();
-                });
-            }
+            codeToggle.addEventListener('change', () => {
+                this.codeVisible = codeToggle.checked;
+                this._applyCodePanelVisibility();
+                this._redrawCurrentStep();
+                this._saveVizState();
+            });
 
-            if (resetBtn) {
-                resetBtn.addEventListener('click', () => {
-                    this.animator.pause();
-                    this._updatePlayButton(false);
-                    this.animator.reset();
-                    this.comparisonCount = 0;
-                    this.swapCount = 0;
-                    this._updateCounters();
-                });
-            }
-
-            if (randomBtn) {
-                randomBtn.addEventListener('click', () => {
-                    this.generateData();
-                    if (this.currentAlgo) {
-                        this.loadAlgorithm(this.currentAlgo);
-                    }
-                });
-            }
+            const regenerate = () => {
+                this.generateData();
+                this.loadAlgorithm(this.currentAlgo);
+            };
+            document.getElementById('viz-random').addEventListener('click', regenerate);
+            sizeSlider.addEventListener('input', regenerate);
 
             if (customBtn) {
                 customBtn.addEventListener('click', () => {
@@ -310,16 +263,6 @@
             if (selector) {
                 selector.addEventListener('change', (e) => {
                     this.loadAlgorithm(e.target.value);
-                });
-            }
-
-            if (sizeSlider) {
-                sizeSlider.addEventListener('input', (e) => {
-                    this._updateLabels();
-                    this.generateData();
-                    if (this.currentAlgo) {
-                        this.loadAlgorithm(this.currentAlgo);
-                    }
                 });
             }
 
@@ -336,8 +279,9 @@
         /**
          * Load an algorithm and generate steps
          * @param {string} algoKey - Algorithm key from registry
+         * @param {number|null} restoreStep - 恢复时沿用已保存的数据和步号
          */
-        loadAlgorithm(algoKey) {
+        loadAlgorithm(algoKey, restoreStep = null) {
             const algo = this.algorithms[algoKey];
             if (!algo) {
                 console.warn('VizView: Unknown algorithm', algoKey);
@@ -347,23 +291,10 @@
             this.currentAlgo = algoKey;
             const prevCategory = this.currentCategory;
             this.currentCategory = algo.category;
-            this.comparisonCount = 0;
-            this.swapCount = 0;
-
-            // 按算法类别应用滑杆量程；
-            // 切换到新类别时也必须重新生成数据（各类别的专属数据互不通用：
-            // 表达式 / 汉诺塔层数 / KMP 串 / 散列表长等都是 generateData 按滑杆生成的）。
-            // 状态恢复路径（_restoring）跳过数据再生——数据已从存档恢复，
-            // 重新随机会导致步骤序列与保存的步骤位置对不上。
             const clamped = this._applySliderSpec();
-            if (!this._restoring && (clamped || prevCategory !== algo.category)) {
+            if (restoreStep === null && (clamped || prevCategory !== algo.category)) {
                 this.generateData();
             }
-
-            // Stop current animation
-            this.animator.pause();
-            this.animator.clear();
-            this._updatePlayButton(false);
 
             // Generate steps
             let rawSteps = [];
@@ -383,35 +314,21 @@
                             }
                             rawSteps = ListViz.listInsert(this.currentData, pos, this.currentListVal);
                         } else if (algo.fn === 'listDelete') {
-                            const pos = Math.min(Math.floor(this.currentData.length / 2), this.currentData.length - 1);
+                            const pos = Math.floor(this.currentData.length / 2);
                             rawSteps = ListViz.listDelete(this.currentData, pos);
                         } else if (algo.fn === 'listReverse') {
                             rawSteps = ListViz.listReverse(this.currentData);
                         }
                         break;
                     case 'tree':
-                        if (algo.fn === 'bstInsert') {
-                            rawSteps = TreeViz.bstInsert(this.currentData);
-                        } else if (algo.fn === 'bstDelete') {
-                            const val = this.currentData[Math.floor(this.currentData.length / 2)];
-                            rawSteps = TreeViz.bstDelete(this.currentData, val);
-                        } else if (algo.fn === 'bstTraverse') {
-                            rawSteps = TreeViz.bstTraverse(this.currentData, 'inorder');
-                        }
+                        rawSteps = algo.fn === 'bstInsert'
+                            ? TreeViz.bstInsert(this.currentData)
+                            : TreeViz.bstDelete(this.currentData, this.currentData[Math.floor(this.currentData.length / 2)]);
                         break;
-                    case 'graph': {
-                        // 优先使用用户自定义的边表矩阵，否则按滑杆顶点数随机生成
-                        const matrix = this._customMatrix || this._generateAdjMatrix();
-                        if (algo.fn === 'bfs') {
-                            rawSteps = GraphViz.bfs(matrix, 0);
-                        } else if (algo.fn === 'dfs') {
-                            rawSteps = GraphViz.dfs(matrix, 0);
-                        } else if (algo.fn === 'dijkstra') {
-                            rawSteps = GraphViz.dijkstra(matrix, 0);
-                        }
-                        this._currentMatrix = matrix;
+                    case 'graph':
+                        this._currentMatrix = this._customMatrix || this._generateAdjMatrix();
+                        rawSteps = GraphViz[algo.fn](this._currentMatrix, 0);
                         break;
-                    }
                     case 'search': {
                         const data = algo.fn === 'binarySearch'
                             ? this.currentData.slice().sort((a, b) => a - b) : this.currentData;
@@ -420,14 +337,10 @@
                             this.currentSearchTarget = data[Math.floor(Math.random() * data.length)];
                         }
                         const target = this.currentSearchTarget;
-                        if (!this._restoring && this.currentData.join(',') !== data.join(',')) {
+                        if (restoreStep === null && this.currentData.join(',') !== data.join(',')) {
                             DOM.toast('二分查找按排序后的数据演示', 'info');
                         }
-                        if (algo.fn === 'linearSearch') {
-                            rawSteps = SearchViz.linearSearch(data, target);
-                        } else if (algo.fn === 'binarySearch') {
-                            rawSteps = SearchViz.binarySearch(data, target);
-                        }
+                        rawSteps = SearchViz[algo.fn](data, target);
                         break;
                     }
                     // ── 以下为 courseViz 提供的教学配套算法 ──
@@ -438,9 +351,9 @@
                             if (this.currentSeqVal == null) {
                                 this.currentSeqVal = Math.floor(Math.random() * 90) + 10;
                             }
-                            rawSteps = CourseViz.arrayInsert(a, Math.min(pos, a.length - 1), this.currentSeqVal);
+                            rawSteps = CourseViz.arrayInsert(a, pos, this.currentSeqVal);
                         } else {
-                            rawSteps = CourseViz.arrayDelete(a, Math.min(pos, a.length - 1));
+                            rawSteps = CourseViz.arrayDelete(a, pos);
                         }
                         break;
                     }
@@ -458,18 +371,12 @@
                         rawSteps = CourseViz.treeTraverse(this.currentData.slice(0, 9), algo.order || 'in');
                         break;
                     case 'heap':
-                        rawSteps = algo.fn === 'heapBuild'
-                            ? CourseViz.heapBuild(this.currentData.slice(0, 10))
-                            : CourseViz.heapInsert(this.currentData.slice(0, 10));
-                        break;
                     case 'huffman':
-                        rawSteps = CourseViz.huffman(this.currentData.slice(0, 8));
-                        break;
                     case 'avl':
-                        rawSteps = CourseViz.avlInsert(this.currentData.slice(0, 12));
+                    case 'btree':
+                        rawSteps = CourseViz[algo.fn](this.currentData.slice(0, this.sliderSpec[algo.category].max));
                         break;
                     case 'hash':
-                        // 滑杆值 = 关键字个数（3~9），表长随之 11~17，保证装填因子变化可感
                         rawSteps = CourseViz.hashProbe(this.currentData.slice(0, 9), this.currentHashM || 11);
                         break;
                     case 'topo':
@@ -477,10 +384,10 @@
                         break;
                     case 'dp':
                         if (algo.fn === 'dpLCS') {
-                            const s = this.currentStrings || { T: 'xyxxz', P: 'zxzyyz' };
+                            const s = this.currentStrings || DEFAULT_LCS;
                             rawSteps = CourseViz.dpLCS(s.T, s.P);
                         } else {
-                            rawSteps = CourseViz.dpKnapsack(this.currentKnapsack || { W: 5, items: [{ w: 2, v: 3 }, { w: 3, v: 4 }, { w: 4, v: 5 }] });
+                            rawSteps = CourseViz.dpKnapsack(this.currentKnapsack || DEFAULT_KNAPSACK);
                         }
                         break;
                     case 'ortho': {
@@ -488,9 +395,6 @@
                         rawSteps = CourseViz.orthoList(sm.triples, sm.rows, sm.cols);
                         break;
                     }
-                    case 'btree':
-                        rawSteps = CourseViz.btreeInsert(this.currentData.slice(0, 8));
-                        break;
                     case 'glist': {
                         // 广义表书写串（如 "(a,(b,c),d)"）由滑杆随机生成或用户自定义
                         const s = this.currentGList || '(a,(b,c),d)';
@@ -513,78 +417,28 @@
                 rawSteps = [];
             }
 
-            // Convert raw steps to animator steps
-            this._buildAnimatorSteps(rawSteps);
-
-            // 加载该算法的配套代码片段（无则面板显示占位并不再高亮）
+            this._updatePlayButton(false);
             this._setupCodePanel(algoKey);
-
-            // Update UI
-            this._updateCounters();
-            this._updateDescription(rawSteps.length > 0 ? rawSteps[0].description : '就绪');
-
-            // Run first step
-            if (this.animator.steps.length > 0) {
-                this.animator.currentStep = 0;
-                this.animator.runStep();
+            // 前缀计数随步骤保存，后退和重播都不重复累加。
+            let comparisons = 0, swaps = 0;
+            for (const step of rawSteps) {
+                if (step.type === 'compare' || step.countCompare) comparisons++;
+                if (step.type === 'swap' || step.countSwap) swaps++;
+                step.comparisons = comparisons;
+                step.swaps = swaps;
             }
-
-            // 持久化本次算法状态（供刷新/重开后恢复）
-            this._saveVizState();
-        },
-
-        /**
-         * Convert raw algorithm steps into animator steps with render functions
-         * 步骤闭包只负责绘制；比较/交换计数预计算为前缀表，onStep 查表赋值——
-         * 这样 _redrawCurrentStep 重绘不经过 onStep，⏮ 后退与重播也不会重复累加
-         * @param {Array} rawSteps - Steps from algorithm module
-         * @private
-         */
-        _buildAnimatorSteps(rawSteps) {
-            this.animator.clear();
-            this._rawSteps = rawSteps;
-
-            // 前缀计数表：播到第 i 步为止累计的比较/交换次数。
-            // type === 'compare' / 'swap' 为排序类步骤；countCompare 为查找类
-            // 步骤（其 type 需保持 'search' 供渲染分发，故用独立字段参与计数）。
-            let cc = 0, sc = 0;
-            this._prefixCounts = rawSteps.map(s => {
-                if (s.type === 'compare' || s.countCompare) cc++;
-                if (s.type === 'swap') sc++;
-                return { comparisons: cc, swaps: sc };
-            });
-
-            for (let i = 0; i < rawSteps.length; i++) {
-                const step = rawSteps[i];
-                const self = this;
-
-                this.animator.addStep(() => {
-                    self.render(step);
-                    self._syncCodeHighlight(step);   // 画布与代码高亮同步（含 resize 重绘路径）
-                }, step.description);
+            this.animator.loadSteps(rawSteps, restoreStep ?? 0);
+            if (!rawSteps.length) {
+                this.render(null);
+                this._updateUI(-1, null);
             }
         },
 
-        /**
-         * 重绘当前步骤（不清计数、不改播放状态）。
-         * 触发场景：window resize（canvas.width 赋值会清空画布）、浏览器标签页
-         * 切回、从其他板块切回本板块。不可见或尺寸异常时跳过。
-         * @private
-         */
         _redrawCurrentStep() {
-            if (!this.renderer || !this.animator) return;
-            const view = document.getElementById('view-visualization');
-            if (!view || !view.classList.contains('active')) return;   // 隐藏时布局为 0，切回时 init 会重绘
-            const rect = this.renderer.canvas ? this.renderer.canvas.parentElement.getBoundingClientRect() : null;
-            if (!rect || rect.width < 10 || rect.height < 10) return;  // 最小化/过渡态
+            const box = this.renderer?.canvas?.parentElement;
+            if (!box || box.clientWidth < 10 || box.clientHeight < 10) return;
             this.renderer.resize();
-            const idx = this.animator.currentStep;
-            const step = this.animator.steps[idx];
-            if (step && typeof step.fn === 'function') {
-                step.fn();                       // 只绘制
-            } else {
-                this.renderer.clear();
-            }
+            this.render(this.animator.steps[this.animator.currentStep]);
         },
 
         /* ---------------- 可视化状态持久化 ----------------
@@ -633,10 +487,7 @@
          * @private
          */
         _restoreVizState() {
-            let saved = null;
-            try {
-                saved = JSON.parse(localStorage.getItem(this._vizStateKey()) || 'null');
-            } catch (e) { saved = null; }
+            const saved = Storage.get(this._vizStateKey());
             if (!saved || typeof saved !== 'object') return false;
             const algo = Object.prototype.hasOwnProperty.call(this.algorithms, saved.algo) ? saved.algo : null;
             if (!algo) return false;
@@ -680,80 +531,27 @@
                 return false;
             }
 
-            // 用恢复的数据重建步骤序列（数据一致 ⇒ 步骤一致），并跳到上次位置。
-            // _restoring 全程为 true：loadAlgorithm 不再随机再生数据，
-            // runStep 触发的 onStep 也不重复计数（该步骤已在存档中计过）。
-            this._restoring = true;
-            try {
-                this.loadAlgorithm(algo);
-                const target = Number.isInteger(saved.step) ? saved.step : 0;
-                if (this.animator.steps.length > 0) {
-                    this.animator.currentStep = Math.max(0, Math.min(target, this.animator.steps.length - 1));
-                    // 计数器由 runStep 查前缀计数表自动恢复（数据一致 ⇒ 计数一致）；
-                    // 先显式赋值仅用于兜底可能的旧版存档格式
-                    this.comparisonCount = Number.isInteger(saved.comparisons) ? saved.comparisons : 0;
-                    this.swapCount = Number.isInteger(saved.swaps) ? saved.swaps : 0;
-                    this.animator.runStep();          // 重绘画面 + 保存状态
-                    this._updateCounters();
-                }
-                this._updateLabels();
-            } finally {
-                this._restoring = false;
-            }
+            this.loadAlgorithm(algo, Number.isInteger(saved.step) ? saved.step : 0);
             return this.animator.steps.length > 0;
         },
 
-        /**
-         * Render the current step
-         * NOTE: 先按 step.type_list（模块显式声明的图元类型）分发，
-         * 再按 step.type 兜底。旧实现 `step.type_list || step.type === 'tree' ? 'tree' : ...`
-         * 因运算符优先级，凡 type_list 为真（如 'list'）一律被当成树渲染，
-         * 导致链表可视化画布上只显示"空树"，此处已修复。
-         * @param {Object} step - Step data from algorithm module
-         */
+        // 包括调整宽度、重新显示代码和切回本页时，画布与高亮始终同步更新。
         render(step) {
+            this._syncCodeHighlight(step);
             if (!this.renderer) return;
             this.renderer.clear();
+            if (!step) return;
 
-            // 1) 显式图元类型：链表 / KMP 串匹配 / 稀疏矩阵 / courseViz 系列
-            switch (step.type_list) {
-                case 'list':
-                    ListViz.render(this.renderer, step);
-                    return;
-                case 'kmp':
-                    SearchViz.renderKmp(this.renderer, step);
-                    return;
-                case 'sparse':
-                    if (typeof SparseMatrixViz !== 'undefined') {
-                        SparseMatrixViz.render(this.renderer, step);
-                    }
-                    return;
-                case 'array':
-                case 'expr':
-                case 'hanoi':
-                case 'dp':
-                case 'ctree':
-                case 'btree':
-                case 'ortho':
-                case 'glist':
-                    if (typeof CourseViz !== 'undefined') {
-                        CourseViz.render(this.renderer, step);
-                    }
-                    return;
-            }
-
-            // 2) 兼容旧的按 step.type 分发
-            switch (step.type) {
-                case 'tree':
-                    TreeViz.render(this.renderer, step);
-                    break;
-                case 'graph':
-                    GraphViz.render(this.renderer, step, this._currentMatrix);
-                    break;
-                case 'search':
-                    SearchViz.render(this.renderer, step);
-                    break;
+            const r = this.renderer;
+            switch (step.type_list || step.type) {
+                case 'list': return ListViz.render(r, step);
+                case 'kmp': return SearchViz.renderKmp(r, step);
+                case 'sparse': return SparseMatrixViz.render(r, step);
+                case 'tree': return TreeViz.render(r, step);
+                case 'graph': return GraphViz.render(r, step, this._currentMatrix);
+                case 'search': return SearchViz.render(r, step);
                 default:
+                    if (step.type_list) return CourseViz.render(r, step);
                     this._renderSort(step);
             }
         },
@@ -764,22 +562,12 @@
          */
         _renderSort(step) {
             if (!step.values) return;
-            const highlights = {
-                comparing: [],
-                swapping: [],
-                sorted: step.sorted || []
-            };
-
-            if (step.type === 'compare' || step.type === 'highlight') {
-                highlights.comparing = step.indices || [];
-            } else if (step.type === 'swap') {
-                highlights.swapping = step.indices || [];
-            } else if (step.type === 'set') {
-                // Highlight the active index if any
-                highlights.comparing = step.indices || [];
-            }
-
-            this.renderer.drawBars(step.values, highlights);
+            this.renderer.drawBars(step.values, {
+                sorted: step.sorted,
+                comparing: ['compare', 'highlight', 'set'].includes(step.type) ? step.indices : [],
+                swapping: step.type === 'swap' ? step.indices : []
+            });
+            if (step.auxLabel) this.renderer.drawText(step.auxLabel, this.renderer.width / 2, 12, '#9b59b6', 12);
         },
 
         /**
@@ -793,17 +581,16 @@
             this.currentSeqVal = null;
             this.currentSearchTarget = null;
 
-            const sizeSlider = document.getElementById('viz-size');
-            const size = sizeSlider ? parseInt(sizeSlider.value) || 10 : 10;
+            const size = this._sizeValue();
 
-            // KMP：随机主串 / 模式串（长度与滑杆联动：主串 8~30，模式串 3~12）
+            // KMP：滑杆值为主串长度。
             if (this.currentCategory === 'string') {
                 this.currentData = [];
                 this.currentStrings = this._randomStrings(size);
                 return;
             }
 
-            // 快速转置 / 正交链表：滑杆值 = 非零元个数（4~16）
+            // 快速转置 / 正交链表：滑杆值 = 非零元个数（1~16）
             if (this.currentCategory === 'sparse' || this.currentCategory === 'ortho') {
                 this.currentData = [];
                 this.currentTriples = this._randomTriples(size);
@@ -813,6 +600,8 @@
             // 图：滑杆/随机重新生成时会丢弃自定义边表
             if (this.currentCategory === 'graph') {
                 this._customMatrix = null;
+                this.currentData = [];
+                return;
             }
 
             // 广义表：滑杆值 = 原子个数（3~9），随机生成书写串（嵌套 ≤ 3 层）
@@ -824,43 +613,22 @@
             }
 
             // ── courseViz 各类别 ──
-            if (this.currentCategory === 'seqlist') {
-                this.currentData = Array.from({ length: size }, () => Math.floor(Math.random() * 90) + 10);
-                return;
-            }
             if (this.currentCategory === 'queue') {
                 // 队列容量在 loadAlgorithm 时直接取滑杆值，这里无需生成数据
                 this.currentData = [];
                 return;
             }
-            if (this.currentCategory === 'heap') {
-                this.currentData = Array.from({ length: size }, () => Math.floor(Math.random() * 90) + 10);
-                return;
-            }
-            if (['tree', 'tree2', 'avl', 'btree'].includes(this.currentCategory)) {
-                const seen = {}, a = [];
-                while (a.length < size) {
-                    const v = Math.floor(Math.random() * 99) + 1;
-                    if (!seen[v]) { seen[v] = 1; a.push(v); }
-                }
-                this.currentData = a;
+            if (['tree', 'tree2', 'avl', 'btree', 'hash'].includes(this.currentCategory)) {
+                const hash = this.currentCategory === 'hash';
+                const min = hash ? 10 : 1;
+                const keys = new Set();
+                while (keys.size < size) keys.add(min + Math.floor(Math.random() * (100 - min)));
+                this.currentData = [...keys];
+                if (hash) this.currentHashM = Math.max(11, Math.min(17, size + 8));
                 return;
             }
             if (this.currentCategory === 'huffman') {
-                // 滑杆值 = 权值个数（4~8）
                 this.currentData = Array.from({ length: size }, () => Math.floor(Math.random() * 19) + 1);
-                return;
-            }
-            if (this.currentCategory === 'hash') {
-                // 滑杆值 = 关键字个数（3~9）；表长 = 关键字数 + 8（11~17），冲突概率随规模上升
-                const n = size;
-                this.currentHashM = Math.max(11, Math.min(17, n + 8));
-                const seen = {}, a = [];
-                while (a.length < n && a.length < 99) {
-                    const v = Math.floor(Math.random() * 90) + 10;
-                    if (!seen[v]) { seen[v] = 1; a.push(v); }
-                }
-                this.currentData = a;
                 return;
             }
             if (this.currentCategory === 'topo') {
@@ -901,15 +669,12 @@
                 return;
             }
 
-            this.currentData = [];
-            for (let i = 0; i < size; i++) {
-                this.currentData.push(Math.floor(Math.random() * 90) + 10);
-            }
+            this.currentData = Array.from({ length: size }, () => Math.floor(Math.random() * 90) + 10);
         },
 
         /**
          * Generate a random string pair for KMP demo
-         * @param {number} [size] - 滑杆数据规模（5~30）= 主串长度（不足 8 时取 8），
+         * @param {number} [size] - 滑杆数据规模（1~30）= 主串长度，
          *                          模式串长度随其增长（3~12）
          * @private
          */
@@ -967,7 +732,7 @@
 
         /**
          * Generate a random sparse matrix triple table (row-major order)
-         * @param {number} [size] - 滑杆数据规模（4~16），直接作为非零元个数
+         * @param {number} [size] - 滑杆数据规模（1~16），直接作为非零元个数
          * @private
          */
         _randomTriples(size) {
@@ -1097,33 +862,12 @@
          * @private
          */
         _updateUI(stepIndex, step) {
-            this._updateDescription(step ? step.description : '');
-            const stepCount = document.getElementById('viz-step-count');
-            if (stepCount) {
-                stepCount.textContent = `${stepIndex + 1} / ${this.animator.getTotalSteps()}`;
-            }
-        },
-
-        /**
-         * Update description text area
-         * @private
-         */
-        _updateDescription(text) {
-            const desc = document.getElementById('viz-description');
-            if (desc) {
-                desc.textContent = text || '';
-            }
-        },
-
-        /**
-         * Update comparison and swap counters
-         * @private
-         */
-        _updateCounters() {
-            const compEl = document.getElementById('viz-comparisons');
-            const swapEl = document.getElementById('viz-swaps');
-            if (compEl) compEl.textContent = this.comparisonCount;
-            if (swapEl) swapEl.textContent = this.swapCount;
+            this.comparisonCount = step?.comparisons ?? 0;
+            this.swapCount = step?.swaps ?? 0;
+            document.getElementById('viz-description').textContent = step?.description || '暂无可播放的步骤';
+            document.getElementById('viz-step-count').textContent = `${stepIndex + 1} / ${this.animator.getTotalSteps()}`;
+            document.getElementById('viz-comparisons').textContent = this.comparisonCount;
+            document.getElementById('viz-swaps').textContent = this.swapCount;
         },
 
         /**
@@ -1145,203 +889,197 @@
             }
         },
 
-        /**
-         * Show custom data input dialog (dispatched by current category)
-         * @private
-         */
+        // 所有输入共用站内弹窗。只有校验成功后才替换数据、重载动画。
         _showCustomInput() {
-            if (this.currentCategory === 'string') {
-                this._showCustomStrings();
-                return;
-            }
-            if (this.currentCategory === 'glist') {
-                this._showCustomGList();
-                return;
-            }
-            if (this.currentCategory === 'sparse' || this.currentCategory === 'ortho') {
-                this._showCustomTriples();
-                return;
-            }
-            if (this.currentCategory === 'graph') {
-                this._showCustomGraph();
-                return;
-            }
-            if (this.currentCategory === 'queue') {
-                DOM.toast('循环队列已支持「数据规模」滑杆调节容量（3~8），演示序列自动覆盖判满/判空/回绕', 'info');
-                return;
-            }
-            if (this.currentCategory === 'topo') {
-                DOM.toast('拓扑排序数据随机生成且保证无环，可用「数据规模」滑杆调节顶点数（4~8）', 'info');
-                return;
-            }
-            if (this.currentCategory === 'stackexpr') {
-                this._showCustomExpr();
-                return;
-            }
-            if (this.currentCategory === 'hanoi') {
-                this._showCustomHanoi();
-                return;
-            }
-            if (this.currentCategory === 'dp') {
-                this._showCustomDP();
-                return;
-            }
+            const category = this.currentCategory;
+            if (category === 'queue') return DOM.toast('请用数据规模滑杆调节容量（3~8），演示会覆盖队满、队空和回绕。', 'info');
+            if (category === 'topo') return DOM.toast('请用数据规模滑杆调节顶点数（4~8），随机生成的有向图保证无环。', 'info');
 
-            // 数值类：顺序表 / 堆 / 哈夫曼 / AVL / B 树 / 散列
-            const caps = { seqlist: 12, tree2: 9, heap: 10, avl: 12, btree: 8, huffman: 8, hash: 9 };
-            const cap = caps[this.currentCategory] || 30;
-            const catName = { seqlist: '顺序表', heap: '堆', avl: 'AVL 树', btree: 'B 树', huffman: '哈夫曼权值', hash: '散列关键字' }[this.currentCategory] || '数据';
-            const input = prompt(
-                `请输入${catName}数据（逗号分隔的整数，0~9999，最多 ${cap} 个）：`,
-                this.currentData ? this.currentData.join(', ') : '5, 3, 8, 1, 9, 2, 7'
-            );
+            this.animator.pause();
+            this._updatePlayButton(false);
+            const algo = this.currentAlgo;
+            const [hint, value] = this._customFields();
+            DOM.showModal('自定义 · ' + this.algorithms[algo].name, `
+                <form id="viz-data-form">
+                    <label for="viz-data-input"></label>
+                    <textarea id="viz-data-input" rows="3" spellcheck="false"></textarea>
+                    <div role="alert"></div>
+                    <div>
+                        <button type="button" class="btn btn-outline">取消</button>
+                        <button type="submit" class="btn btn-primary">应用数据</button>
+                    </div>
+                </form>`);
+            const form = document.getElementById('viz-data-form');
+            const input = form.querySelector('textarea');
+            form.querySelector('label').textContent = hint;
+            input.value = value;
+            input.focus();
+            input.select();
+            form.querySelector('button[type=button]').onclick = DOM.hideModal;
+            input.onkeydown = e => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                    e.preventDefault();
+                    form.requestSubmit();
+                }
+            };
+            form.onsubmit = e => {
+                e.preventDefault();
+                if (this.currentAlgo !== algo) return DOM.hideModal();
+                const error = this._applyCustomInput(input.value.trim());
+                if (error) {
+                    form.querySelector('[role=alert]').textContent = error;
+                    input.focus();
+                    return;
+                }
+                DOM.hideModal();
+                this.loadAlgorithm(algo);
+            };
+        },
 
-            if (input === null) return;
-            const parsed = this._parseNumericInput(input, cap);
-            if (!parsed.ok) {
-                alert(parsed.msg);
-                return;
-            }
-
-            this.currentData = parsed.values;
-            // 自定义数据后重新抽取随机衍生参数（插入值/查找目标）
-            this.currentListVal = null;
-            this.currentSeqVal = null;
-            this.currentSearchTarget = null;
-            // 散列：关键字需去重（同一关键字重复插入无意义），并联动表长
-            if (this.currentCategory === 'hash') {
-                const seen = {};
-                this.currentData = parsed.values.filter(v => (seen[v] ? false : (seen[v] = 1, true)));
-                if (this.currentData.length === 0) { alert('去重后没有可用关键字'); return; }
-                this.currentHashM = Math.max(11, Math.min(17, this.currentData.length + 8));
-            }
-            // 滑杆与实际数据规模保持一致（自定义后拖动滑杆会重新随机生成）
-            const sizeSlider = document.getElementById('viz-size');
-            if (sizeSlider) {
-                sizeSlider.value = this.currentData.length;
-                this._updateLabels();
-            }
-
-            if (this.currentAlgo) {
-                this.loadAlgorithm(this.currentAlgo);
+        _customFields() {
+            switch (this.currentCategory) {
+                case 'glist':
+                    return ['原子用单个字母或数字，最多 12 个，嵌套不超过 4 层。例如 (a,(b,c),d)', this.currentGList || '(a,(b,c),d)'];
+                case 'stackexpr':
+                    return ['输入中缀表达式，含 2~8 个单字母或数字，支持 + - * / 和括号，最多 24 个字符。', this.currentExpr || 'a+b*c-(d-e)'];
+                case 'hanoi':
+                    return ['盘子数为 3~6 的整数。', this.currentHanoiN || 4];
+                case 'sparse':
+                case 'ortho': {
+                    const { triples } = this.currentTriples || DEFAULT_SPARSE;
+                    return ['每项按“行,列,值”填写，用分号分隔。行列从 0 开始，最大 29，最多 16 个非零元。',
+                        triples.map(t => `${t.r},${t.c},${t.v}`).join('; ')];
+                }
+                case 'graph': {
+                    const matrix = this._currentMatrix;
+                    const edges = [matrix.length];
+                    matrix.forEach((row, i) => row.forEach((w, j) => {
+                        if (i < j && w) edges.push(`${i + 1} ${j + 1} ${w}`);
+                    }));
+                    return ['先填顶点数 n（2~10），再用分号分隔各条无向边 u v w。顶点编号 1~n，权值 1~99。', edges.join('; ')];
+                }
+                case 'dp':
+                    if (this.currentAlgo === 'dp-knapsack') {
+                        const { W, items } = this.currentKnapsack || DEFAULT_KNAPSACK;
+                        return ['先填容量（1~9），再用分号分隔最多 5 组物品。每组填重量（1~9）和价值（1~99）。',
+                            [W, ...items.map(it => `${it.w} ${it.v}`)].join('; ')];
+                    }
+                    // LCS 和 KMP 均输入两个串。
+                case 'string': {
+                    const kmp = this.currentCategory === 'string';
+                    const { T, P } = this.currentStrings || (kmp ? DEFAULT_STRINGS : DEFAULT_LCS);
+                    return [kmp ? '用逗号分隔主串和模式串，长度上限分别为 30 和 12。' : '用逗号分隔两个串 X 和 Y，长度上限分别为 9 和 8。', T + ',' + P];
+                }
+                default:
+                    return [`用逗号分隔 0~9999 的整数，最多 ${this.sliderSpec[this.currentCategory].max} 个。`, this.currentData.join(', ')];
             }
         },
 
-        /**
-         * 广义表自定义输入：书写串（原子为单个字母/数字）
-         * @private
-         */
-        _showCustomGList() {
-            const input = prompt(
-                '请输入广义表的书写形式（原子用单个字母或数字，嵌套最多 4 层，原子最多 12 个）\n' +
-                '如：(a,(b,c),d)、((a,b),c,())、(x,(y,(z,w)))',
-                this.currentGList || '(a,(b,c),d)'
-            );
-            if (input === null) return;
-            const s = String(input || '').trim();
-            if (!s) { alert('广义表不能为空'); return; }
-            const checked = CourseViz.glistValidate(s);
-            if (!checked.ok) {
-                alert('不是合法的广义表：' + checked.msg);
-                return;
+        _applyCustomInput(input) {
+            let size;
+            switch (this.currentCategory) {
+                case 'glist': {
+                    const checked = CourseViz.glistValidate(input);
+                    if (!checked.ok) return checked.msg;
+                    this.currentGList = input;
+                    break;
+                }
+                case 'stackexpr': {
+                    const expr = input.replace(/\s+/g, '');
+                    const parsed = this._parseExprInput(expr);
+                    if (!parsed.ok) return parsed.msg;
+                    this.currentExpr = expr;
+                    size = parsed.operandCount;
+                    break;
+                }
+                case 'hanoi':
+                    if (!/^[3-6]$/.test(input)) return '请输入 3~6 之间的整数';
+                    this.currentHanoiN = size = Number(input);
+                    break;
+                case 'sparse':
+                case 'ortho': {
+                    const parsed = this._parseSparseInput(input);
+                    if (!parsed.ok) return parsed.msg;
+                    const { rows, cols, triples } = parsed;
+                    this.currentTriples = { rows, cols, triples };
+                    size = triples.length;
+                    break;
+                }
+                case 'graph': {
+                    const parsed = this._parseGraphInput(input);
+                    if (!parsed.ok) return parsed.msg;
+                    size = parsed.n;
+                    const matrix = Array.from({ length: size }, () => new Array(size).fill(0));
+                    for (const { u, v, w } of parsed.edges) matrix[u - 1][v - 1] = matrix[v - 1][u - 1] = w;
+                    this._customMatrix = matrix;
+                    break;
+                }
+                case 'dp':
+                    if (this.currentAlgo === 'dp-knapsack') {
+                        const parsed = this._parseKnapsackInput(input);
+                        if (!parsed.ok) return parsed.msg;
+                        this.currentKnapsack = { W: parsed.W, items: parsed.items };
+                        break;
+                    }
+                    // LCS 和 KMP 共用双串校验，长度上限与各自画布一致。
+                case 'string': {
+                    const kmp = this.currentCategory === 'string';
+                    const parsed = this._parseKmpInput(input, kmp ? 30 : 9, kmp ? 12 : 8);
+                    if (!parsed.ok) return parsed.msg;
+                    this.currentStrings = { T: parsed.T, P: parsed.P };
+                    if (kmp) size = parsed.T.length;
+                    break;
+                }
+                default: {
+                    const parsed = this._parseNumericInput(input, this.sliderSpec[this.currentCategory].max);
+                    if (!parsed.ok) return parsed.msg;
+                    const hash = this.currentCategory === 'hash';
+                    this.currentData = hash ? [...new Set(parsed.values)] : parsed.values;
+                    size = this.currentData.length;
+                    if (hash) this.currentHashM = Math.max(11, Math.min(17, size + 8));
+                    this.currentListVal = this.currentSeqVal = this.currentSearchTarget = null;
+                }
             }
-            this.currentGList = s;
-            if (this.currentAlgo) {
-                this.loadAlgorithm(this.currentAlgo);
-            }
+            if (size != null) document.getElementById('viz-size').value = size;
         },
 
-        /**
-         * 中缀表达式自定义输入
-         */
-        _showCustomExpr() {
-            const input = prompt(
-                '请输入中缀表达式（操作数为单字母或数字，支持 + - * / 和括号，长度 ≤ 24）：',
-                this.currentExpr || 'a+b*c-(d-e)'
-            );
-            if (input === null) return;
-            const s = String(input || '').replace(/\s+/g, '');
-            if (!s) { alert('表达式不能为空'); return; }
-            if (s.length > 24) { alert('表达式过长（最多 24 个字符）'); return; }
-            if (/[^a-zA-Z0-9+\-*/()]/.test(s)) { alert('存在不支持的字符（只允许字母/数字/+-*/和括号）'); return; }
-            let depth = 0;
-            let expectingOperand = true;
-            let operandCount = 0;
+        _parseExprInput(s) {
+            if (!s) return { ok: false, msg: '表达式不能为空' };
+            if (s.length > 24) return { ok: false, msg: '表达式过长（最多 24 个字符）' };
+            let depth = 0, operandCount = 0, expectingOperand = true;
             for (const ch of s) {
-                if (expectingOperand && ch === '(') {
-                    depth++;
-                } else if (!expectingOperand && ch === ')' && depth > 0) {
-                    depth--;
-                } else if (expectingOperand && /[a-zA-Z0-9]/.test(ch)) {
+                if (expectingOperand && ch === '(') depth++;
+                else if (!expectingOperand && ch === ')' && depth > 0) depth--;
+                else if (expectingOperand && /[a-zA-Z0-9]/.test(ch)) {
                     expectingOperand = false;
                     operandCount++;
                 } else if (!expectingOperand && /[+\-*/]/.test(ch)) {
                     expectingOperand = true;
                 } else {
-                    alert('请检查运算符、操作数和括号的顺序');
-                    return;
+                    return { ok: false, msg: '请检查运算符、操作数和括号的顺序' };
                 }
             }
-            if (depth !== 0 || expectingOperand) { alert('表达式末尾缺少操作数或右括号'); return; }
-            if (operandCount < 2 || operandCount > 8) { alert('请输入 2 至 8 个操作数'); return; }
-            this.currentExpr = s;
-            document.getElementById('viz-size').value = operandCount;
-            if (this.currentAlgo) this.loadAlgorithm(this.currentAlgo);
+            if (depth !== 0 || expectingOperand) return { ok: false, msg: '表达式末尾缺少操作数或右括号' };
+            if (operandCount < 2 || operandCount > 8) return { ok: false, msg: '请输入 2 至 8 个操作数' };
+            return { ok: true, operandCount };
         },
 
-        /**
-         * 汉诺塔自定义：盘数
-         */
-        _showCustomHanoi() {
-            const input = prompt('请输入盘子数（3~6，移动次数为 2^n - 1）：', String(this.currentHanoiN || 4));
-            if (input === null) return;
-            if (!/^[3-6]$/.test(input.trim())) { alert('请输入 3~6 之间的整数'); return; }
-            const n = Number(input);
-            this.currentHanoiN = n;
-            // 滑杆值 = 盘子数（量程 3~6，直接同步）
-            const sizeSlider = document.getElementById('viz-size');
-            if (sizeSlider) { sizeSlider.value = String(n); this._updateLabels(); }
-            if (this.currentAlgo) this.loadAlgorithm(this.currentAlgo);
-        },
-
-        /**
-         * DP 自定义输入：LCS 两串 / 背包容量+物品
-         */
-        _showCustomDP() {
-            const algo = this.algorithms[this.currentAlgo] || {};
-            if (algo.fn === 'dpLCS') {
-                const input = prompt('请输入两个串 X,Y（英文逗号分隔，各 ≤ 8 字符）：',
-                    (this.currentStrings ? this.currentStrings.T + ',' + this.currentStrings.P : 'xyxxz,zxzyyz'));
-                if (input === null) return;
-                const parts = String(input).split(/[,，]/).map(s => s.trim());
-                if (parts.length !== 2 || !parts[0] || !parts[1]) { alert('请输入两段非空字符'); return; }
-                if (parts[0].length > 8 || parts[1].length > 8) { alert('串过长（各最多 8 个字符）'); return; }
-                this.currentStrings = { T: parts[0], P: parts[1] };
-            } else {
-                const cur = this.currentKnapsack || { W: 5, items: [{ w: 2, v: 3 }, { w: 3, v: 4 }, { w: 4, v: 5 }] };
-                const input = prompt(
-                    '0-1 背包：第一项为容量 W（1~9），随后每件物品 2 个数 w v（重量 1~9，价值 1~99），最多 5 件\n示例：5; 2 3; 3 4; 4 5',
-                    cur.W + '; ' + cur.items.map(it => it.w + ' ' + it.v).join('; ')
-                );
-                if (input === null) return;
-                const tokens = String(input).split(/[,;；、\s]+/).filter(t => t.length);
-                if (!/^\d+$/.test(tokens[0] || '')) { alert('第一项必须是容量 W（整数）'); return; }
-                const W = parseInt(tokens[0], 10);
-                if (W < 1 || W > 9) { alert('容量需在 1~9 之间'); return; }
-                const rest = tokens.slice(1).map(Number);
-                if (rest.length === 0 || rest.length % 2 !== 0) { alert('每件物品需要 2 个数（w v），请检查格式'); return; }
-                if (rest.length / 2 > 5) { alert('物品过多（最多 5 件）'); return; }
-                const items = [];
-                for (let i = 0; i < rest.length; i += 2) {
-                    if (!Number.isInteger(rest[i]) || !Number.isInteger(rest[i + 1]) || rest[i] < 1 || rest[i] > 9 || rest[i + 1] < 1 || rest[i + 1] > 99) {
-                        alert('存在非法物品 (w=' + rest[i] + ', v=' + rest[i + 1] + ')：w 需 1~9，v 需 1~99');
-                        return;
-                    }
-                    items.push({ w: rest[i], v: rest[i + 1] });
+        _parseKnapsackInput(input) {
+            const [first, ...rest] = input.split(/[,;；、\s]+/).filter(Boolean);
+            if (!/^\d+$/.test(first || '')) return { ok: false, msg: '第一项必须是容量 W（整数）' };
+            const W = Number(first);
+            if (W < 1 || W > 9) return { ok: false, msg: '容量需在 1~9 之间' };
+            if (!rest.length || rest.length % 2) return { ok: false, msg: '每件物品需要 2 个整数（重量和价值）' };
+            if (rest.length > 10) return { ok: false, msg: '物品过多（最多 5 件）' };
+            const items = [];
+            for (let i = 0; i < rest.length; i += 2) {
+                const w = Number(rest[i]), v = Number(rest[i + 1]);
+                if (!Number.isInteger(w) || w < 1 || w > 9 || !Number.isInteger(v) || v < 1 || v > 99) {
+                    return { ok: false, msg: '物品重量需为 1~9 的整数，价值需为 1~99 的整数' };
                 }
-                this.currentKnapsack = { W: W, items: items };
+                items.push({ w, v });
             }
-            if (this.currentAlgo) this.loadAlgorithm(this.currentAlgo);
+            return { ok: true, W, items };
         },
 
         /**
@@ -1374,42 +1112,6 @@
                 values.push(n);
             }
             return { ok: true, values: values };
-        },
-
-        /**
-         * 图算法自定义输入：顶点数 + 边表
-         * @private
-         */
-        _showCustomGraph() {
-            const input = prompt(
-                '自定义图：第一项为顶点数 n（2~10），随后每条边 3 个数：u v w\n' +
-                '（顶点编号 1~n，无向边，权值 1~99，边数不超过 n(n-1)/2）\n' +
-                '示例：5; 1 2 4; 1 3 2; 2 4 3; 3 4 5',
-                '5; 1 2 4; 1 3 2; 2 4 3; 3 4 5'
-            );
-            if (input === null) return;
-            const parsed = this._parseGraphInput(input);
-            if (!parsed.ok) {
-                alert(parsed.msg);
-                return;
-            }
-            // 由边表构建对称邻接矩阵
-            const n = parsed.n;
-            const matrix = Array.from({ length: n }, () => new Array(n).fill(0));
-            for (const e of parsed.edges) {
-                matrix[e.u - 1][e.v - 1] = e.w;
-                matrix[e.v - 1][e.u - 1] = e.w;
-            }
-            this._customMatrix = matrix;
-            // 滑杆与顶点数同步（图类滑杆上限 10）
-            const sizeSlider = document.getElementById('viz-size');
-            if (sizeSlider) {
-                sizeSlider.value = n;
-                this._updateLabels();
-            }
-            if (this.currentAlgo) {
-                this.loadAlgorithm(this.currentAlgo);
-            }
         },
 
         /**
@@ -1464,75 +1166,16 @@
             return { ok: true, n: n, edges: edges };
         },
 
-        /**
-         * KMP 自定义输入：主串,模式串
-         * @private
-         */
-        _showCustomStrings() {
-            const input = prompt(
-                '请输入主串,模式串（英文逗号分隔，如 acabaabaabcacaabc,abaabcac）',
-                this.currentStrings ? this.currentStrings.T + ',' + this.currentStrings.P : DEFAULT_STRINGS.T + ',' + DEFAULT_STRINGS.P
-            );
-            if (input === null) return;
-            const parsed = this._parseKmpInput(input);
-            if (!parsed.ok) {
-                DOM.toast(parsed.msg, 'error');
-                return;
-            }
-            this.currentStrings = { T: parsed.T, P: parsed.P };
-            document.getElementById('viz-size').value = parsed.T.length;
-            if (this.currentAlgo) {
-                this.loadAlgorithm(this.currentAlgo);
-            }
-        },
-
-        /**
-         * 解析 KMP 输入 "主串,模式串"
-         * @param {string} input
-         * @returns {{ok:boolean, T?:string, P?:string, msg?:string}}
-         */
-        _parseKmpInput(input) {
+        _parseKmpInput(input, maxT = 30, maxP = 12) {
             const parts = String(input || '').split(/[,，]/).map(s => s.trim());
-            const T = parts[0] || '';
-            const P = parts[1] || '';
-            if (parts.length !== 2 || !T || !P) {
-                return { ok: false, msg: '请按 "主串,模式串" 格式输入两段非空字符' };
-            }
-            if (T.length > 30) {
-                return { ok: false, msg: '主串过长（最多 30 个字符）' };
-            }
-            if (P.length > 12) {
-                return { ok: false, msg: '模式串过长（最多 12 个字符）' };
-            }
-            return { ok: true, T: T, P: P };
+            const [T, P] = parts;
+            if (parts.length !== 2 || !T || !P) return { ok: false, msg: '请用逗号分隔两个非空串' };
+            if (T.length > maxT || P.length > maxP) return { ok: false, msg: `两段串的长度上限分别为 ${maxT} 和 ${maxP}` };
+            return { ok: true, T, P };
         },
 
         /**
-         * 快速转置自定义输入：每项 "行,列,值"，用分号/换行/逗号分隔
-         * @private
-         */
-        _showCustomTriples() {
-            const d = this.currentTriples || DEFAULT_SPARSE;
-            const def = d.triples.map(t => t.r + ',' + t.c + ',' + t.v).join(';');
-            const input = prompt(
-                '请输入非零元，每项格式 行,列,值，用分号分隔\n（如 0,3,22;0,6,15;1,1,11。行/列从 0 开始，按行序输入）',
-                def
-            );
-            if (input === null) return;
-            const parsed = this._parseSparseInput(input);
-            if (!parsed.ok) {
-                DOM.toast(parsed.msg, 'error');
-                return;
-            }
-            this.currentTriples = { rows: parsed.rows, cols: parsed.cols, triples: parsed.triples };
-            document.getElementById('viz-size').value = parsed.triples.length;
-            if (this.currentAlgo) {
-                this.loadAlgorithm(this.currentAlgo);
-            }
-        },
-
-        /**
-         * 解析三元组输入，自动按行序排序并去重
+         * 解析三元组输入，拒绝重复坐标并按行序排序
          * @param {string} input
          * @returns {{ok:boolean, triples?:Array, rows?:number, cols?:number, msg?:string}}
          */
@@ -1577,8 +1220,7 @@
         },
 
         /**
-         * 按注册表重建算法下拉选项（含 optgroup 分组与动态注入的新算法），
-         * 原有 17 个 option 的 value 保持不变
+         * 按注册表生成算法下拉选项。
          * @private
          */
         _injectAlgoOptions() {
@@ -1639,177 +1281,45 @@
             controls.appendChild(legend);
         },
 
-        /* ---------------- 右侧代码面板（逐步高亮） ----------------
-         * 画布与代码并排：.viz-canvas-wrap 内动态注入一行 flex（.viz-main），
-         * 左侧 .viz-canvas-box 成为 canvas 的直接父级（renderer.resize 按其
-         * rect 伸缩，与面板宽度互不干扰），右侧为 #viz-code-panel。
-         * 代码片段来自各算法模块导出的 code 表（key 与注册表一致），
-         * 渲染复用教学模块的 CodeWalkthrough（.cw-* 全局样式），
-         * 每个步骤的 codeLine 字段驱动行高亮。
-         * 未提供片段的算法（结构演示类）面板显示占位，不影响画布。 */
-
-        /**
-         * 注入代码面板 DOM 与显隐开关（init 时调用一次，幂等）
-         * @private
-         */
-        _injectCodePanel() {
-            const wrap = document.querySelector('.viz-canvas-wrap');
-            const canvas = document.getElementById('viz-canvas');
-            if (!wrap || !canvas || document.getElementById('viz-code-panel')) return;
-
-            const main = document.createElement('div');
-            main.className = 'viz-main';
-            const box = document.createElement('div');
-            box.className = 'viz-canvas-box';
-            wrap.insertBefore(main, canvas);   // 占住 canvas 原位置
-            box.appendChild(canvas);           // canvas 移入画布盒（父级 = 盒，resize 依据不变）
-            main.appendChild(box);
-
-            const panel = document.createElement('aside');
-            panel.id = 'viz-code-panel';
-            panel.className = 'viz-code-panel';
-            panel.setAttribute('aria-label', '算法配套代码');
-            const head = document.createElement('div');
-            head.className = 'viz-code-head';
-            const title = document.createElement('span');
-            title.className = 'viz-code-title';
-            head.appendChild(title);
-            const body = document.createElement('div');
-            body.className = 'viz-code-body';
-            panel.appendChild(head);
-            panel.appendChild(body);
-            main.appendChild(panel);
-
-            // 控件区注入「显示代码」开关（与图例同为动态注入，不动 index.html）
-            const controls = document.getElementById('viz-controls');
-            if (controls) {
-                const toggle = document.createElement('label');
-                toggle.className = 'viz-code-toggle';
-                toggle.title = '在画布右侧显示配套代码，并随步骤高亮当前执行行';
-                const cb = document.createElement('input');
-                cb.type = 'checkbox';
-                cb.id = 'viz-code-toggle';
-                cb.checked = this.codeVisible;
-                const txt = document.createElement('span');
-                txt.textContent = '显示代码';
-                toggle.appendChild(cb);
-                toggle.appendChild(txt);
-                controls.appendChild(toggle);
-                cb.addEventListener('change', () => {
-                    this.codeVisible = cb.checked;
-                    this._applyCodePanelVisibility(true);   // 布局变化 → 补一次画布重绘
-                    this._saveVizState();
-                });
-            }
-            this._applyCodePanelVisibility(false);
-            // 画布刚被挪进 .viz-canvas-box，父级矩形已变，必须重新量取：
-            // renderer.init 时按旧父级（.viz-canvas-wrap，更宽且高含说明条）设置过
-            // 位图与内联尺寸——canvas 是替换元素，内联高即最小内容尺寸，flex 压不回，
-            // 不补 resize 内容会按旧尺寸作画并溢出卡片（清空数据后的全新初始化必现）
-            if (this.renderer && this.renderer.canvas) {
-                const rect = this.renderer.canvas.parentElement.getBoundingClientRect();
-                if (rect.width > 10 && rect.height > 10) {
-                    this.renderer.resize();
-                }
-            }
-        },
-
         /**
          * 汇总各算法模块的代码片段表（懒加载缓存）
          * @private
          */
         _codeLibraryMap() {
             if (!this._codeLibrary) {
-                this._codeLibrary = Object.assign({},
-                    (typeof SortViz !== 'undefined' && SortViz.code) || {},
-                    (typeof SearchViz !== 'undefined' && SearchViz.code) || {},
-                    (typeof GraphViz !== 'undefined' && GraphViz.code) || {},
-                    (typeof ListViz !== 'undefined' && ListViz.code) || {},
-                    (typeof CourseViz !== 'undefined' && CourseViz.code) || {});
+                this._codeLibrary = Object.assign({}, SortViz.code, SearchViz.code, GraphViz.code,
+                    ListViz.code, TreeViz.code, CourseViz.code, SparseMatrixViz.code);
             }
             return this._codeLibrary;
         },
 
-        /**
-         * 按算法装载代码面板：有片段则渲染行号代码，无则退化为占位说明
-         * @private
-         */
         _setupCodePanel(algoKey) {
             const panel = document.getElementById('viz-code-panel');
+            const spec = this._codeLibraryMap()[algoKey];
             if (!panel) return;
-            const spec = this._codeLibraryMap()[algoKey] || null;
-            this._codeSpec = spec && Array.isArray(spec.lines) && spec.lines.length ? spec : null;
-
-            const titleEl = panel.querySelector('.viz-code-title');
-            const body = panel.querySelector('.viz-code-body');
-            if (!this._codeSpec || typeof CodeWalkthrough === 'undefined') {
-                if (titleEl) titleEl.textContent = '';
-                if (body) {
-                    body.innerHTML = '<div class="viz-code-empty">该算法为结构演示类<br>暂无逐步代码走读</div>';
-                }
-                this._applyCodePanelVisibility(false);
-                return;
+            if (spec !== this._codeSpec) {
+                this._codeSpec = spec;
+                panel.querySelector('.viz-code-head').textContent = spec?.title || '';
+                const body = panel.querySelector('.viz-code-body');
+                body.innerHTML = spec ? CodeWalkthrough.create(spec.lines.join('\n'), null) : '';
             }
-            if (titleEl) titleEl.textContent = this._codeSpec.title || '';
-            if (body) {
-                body.innerHTML = CodeWalkthrough.create(this._codeSpec.lines.join('\n'));
-                if (body.firstElementChild) {
-                    CodeWalkthrough.bindEvents(body.firstElementChild);
-                }
-            }
-            this._applyCodePanelVisibility(false);
+            this._applyCodePanelVisibility();
         },
 
-        /**
-         * 应用面板显隐（visible 类）。
-         * @param {boolean} redraw - true 表示由开关触发，布局变化后需补画布重绘
-         * @private
-         */
-        _applyCodePanelVisibility(redraw) {
-            const panel = document.getElementById('viz-code-panel');
-            // 可见性变化会改变画布盒宽度（面板占位/让位），必须按新布局重画：
-            // 初始化序列是 注入(面板隐藏→盒占满行) → 装载代码(面板显示→盒变窄)，
-            // 若只在开关时重绘，刷新后首帧仍按注入时的宽度作画（内容钻到面板底下）
-            let layoutChanged = !!redraw;
-            if (panel) {
-                const was = panel.classList.contains('visible');
-                const now = !!this.codeVisible && !!this._codeSpec;
-                panel.classList.toggle('visible', now);
-                if (was !== now) layoutChanged = true;
-            }
-            if (layoutChanged) {
-                // 两帧 rAF 等布局生效后再重绘（_redrawCurrentStep 内部先 resize 再补画
-                // 当前步骤——resize 赋值 canvas.width 会清空画布，所以不能只 resize）
-                requestAnimationFrame(() => requestAnimationFrame(() => this._redrawCurrentStep()));
-            }
+        _applyCodePanelVisibility() {
+            document.getElementById('viz-code-panel').classList.toggle('visible', this.codeVisible && !!this._codeSpec);
         },
 
-        /**
-         * 步骤渲染后同步代码高亮行（无 codeLine 的步骤清除高亮；
-         * 行号越界时按无行号处理，不抛错）
-         * @private
-         */
         _syncCodeHighlight(step) {
-            const panel = document.getElementById('viz-code-panel');
-            if (!panel || !panel.classList.contains('visible') || !this._codeSpec) return;
-            if (typeof CodeWalkthrough === 'undefined') return;
-            const body = panel.querySelector('.viz-code-body');
-            const container = body ? body.firstElementChild : null;
-            if (!body || !container) return;
-
-            const n = this._codeSpec.lines.length;
-            const raw = step && Number.isInteger(step.codeLine) ? step.codeLine : 0;
-            const line = (raw >= 1 && raw <= n) ? raw : 0;
-            CodeWalkthrough.setActiveLine(container, line || null);
-
-            // 高亮行滚入可视区（只滚面板自身，不带动页面滚动）
-            const active = container.querySelector('.cw-line.cw-active');
-            if (active) {
-                const bRect = body.getBoundingClientRect();
-                const aRect = active.getBoundingClientRect();
-                if (aRect.top < bRect.top + 8 || aRect.bottom > bRect.bottom - 8) {
-                    body.scrollTop += aRect.top - bRect.top - (body.clientHeight - aRect.height) / 2;
-                }
+            if (!this.codeVisible || !this._codeSpec) return;
+            const body = document.querySelector('#viz-code-panel .viz-code-body');
+            const active = CodeWalkthrough.setActiveLine(body, step?.codeLine);
+            if (!active) return;
+            // 仅滚动面板，避免 scrollIntoView 带动整页。
+            const panel = body.getBoundingClientRect();
+            const line = active.getBoundingClientRect();
+            if (line.top < panel.top + 8 || line.bottom > panel.bottom - 8) {
+                body.scrollTop += line.top - panel.top - (body.clientHeight - line.height) / 2;
             }
         }
     };
@@ -1825,10 +1335,7 @@
      *   ② 递推 cpot[0]=0; cpot[col] = cpot[col-1] + num[col-1]
      *      （cpot[col] 为 B 表中第 col 行非零元的起始存放位置）
      *   ③ 扫描 A 表：j = cpot[A[t].col]，B[j] = 转置(A[t])，cpot[col]++
-     *   只扫描 A 表一遍，时间复杂度 O(Cols + Terms)。
-     *
-     * 注：index.html 的脚本标签为固定顺序且不允许改动，无法新增 js
-     * 文件加载入口，故本模块与视图控制器 vizView 同文件定义。
+     *   扫描 A 表两遍，时间复杂度 O(Cols + Terms)。
      * ============================================================ */
     (function () {
         'use strict';
@@ -1845,120 +1352,65 @@
 
         const SparseMatrixViz = {
 
-            /**
-             * 生成快速转置动画步骤
-             * @param {Array<{r:number,c:number,v:number}>} triples - A 的行序三元组表
-             * @param {number} rows - A 的行数
-             * @param {number} cols - A 的列数
-             * @returns {Array} steps
-             */
+            code: {
+                'sparse-transpose': {
+                    title: '快速转置（下标从 0 开始）',
+                    lines: [
+                        'vector<Triple> B(A.size());',
+                        'if (A.empty()) return B;',
+                        'vector<int> num(cols, 0), cpot(cols);',
+                        'for (auto a : A) ++num[a.c];',
+                        'cpot[0] = 0;',
+                        'for (int c = 1; c < cols; ++c)',
+                        '  cpot[c] = cpot[c-1] + num[c-1];',
+                        'for (auto a : A)',
+                        '  B[cpot[a.c]++] = {a.c, a.r, a.v};',
+                        'return B;',
+                    ],
+                },
+            },
+
             fastTranspose(triples, rows, cols) {
-                const A = (triples || []).map(t => ({ r: t.r, c: t.c, v: t.v }));
-                const terms = A.length;
-                const Cols = Math.max(cols | 0, 1);
-                const Rows = Math.max(rows | 0, 1);
+                const A = (triples || []).map(t => ({ ...t }));
+                const B = new Array(A.length).fill(null);
+                const num = new Array(Math.max(1, cols | 0)).fill(0);
+                const cpot = new Array(num.length).fill(null);
                 const steps = [];
+                // 三元组只创建不改写，B 的槽位和两个工作数组需逐帧复制。
+                const snap = (phase, codeLine, description, active) => steps.push({
+                    type_list: 'sparse', phase, codeLine, description, A,
+                    B: B.slice(), num: num.slice(), cpot: cpot.slice(), ...active
+                });
 
-                const mk = (extra) => Object.assign({
-                    type_list: 'sparse',
-                    phase: 'init',
-                    A: A.map(t => ({ r: t.r, c: t.c, v: t.v })),
-                    B: new Array(terms).fill(null),
-                    num: new Array(Cols).fill(0),
-                    cpot: new Array(Cols).fill(null),
-                    activeA: null,   // 正在读取的 A 表下标
-                    activeB: null,   // 正在写入的 B 表下标
-                    activeNum: null, // 正在统计的 num 列
-                    activeCpot: null,// 正在计算/更新的 cpot 列
-                    description: ''
-                }, extra);
-
-                steps.push(mk({
-                    description: `稀疏矩阵快速转置：A 为 ${Rows}×${Cols} 矩阵，三元组表共 ${terms} 项（按行序存放）。思想：按列号直接确定该项在 B 表中的位置`
-                }));
-
-                if (terms === 0) {
-                    steps.push(mk({
-                        phase: 'done',
-                        description: '三元组表为空（零矩阵），转置结果 B 仍为空表'
-                    }));
+                snap('init', 1, `稀疏矩阵快速转置：A 为 ${rows}×${cols} 矩阵，按行序存放 ${A.length} 项，为 B 分配同样多的槽位`);
+                if (!A.length) {
+                    snap('done', 2, '三元组表为空（零矩阵），转置结果 B 仍为空表');
                     return steps;
                 }
 
-                /* ---------- ① 统计 num[col] ---------- */
-                const num = new Array(Cols).fill(0);
-                steps.push(mk({
-                    phase: 'num',
-                    num: num.slice(),
-                    description: '① 统计各列非零元个数：num[col] 全部清零。num[col] 即 A 第 col 列（转置后 B 第 col 行）的非零元个数'
-                }));
-                for (let t = 0; t < terms; t++) {
-                    const col = A[t].c;
-                    num[col]++;
-                    steps.push(mk({
-                        phase: 'num',
-                        num: num.slice(),
-                        activeA: t,
-                        activeNum: col,
-                        description: `扫描 A 表第 ${t} 项 (${A[t].r},${col},${A[t].v})：列号 = ${col}，num[${col}]++ → ${num[col]}`
-                    }));
+                snap('num', 3, '① 将 num 清零，准备统计各列非零元个数');
+                A.forEach(({ r, c, v }, t) => {
+                    num[c]++;
+                    snap('num', 4, `扫描 A[${t}] = (${r},${c},${v})，num[${c}]++ → ${num[c]}`,
+                        { activeA: t, activeNum: c });
+                });
+
+                cpot[0] = 0;
+                snap('cpot', 5, '② 求各行起始位置：B 的第 0 行从下标 0 开始', { activeCpot: 0 });
+                for (let c = 1; c < num.length; c++) {
+                    cpot[c] = cpot[c - 1] + num[c - 1];
+                    snap('cpot', 7, `cpot[${c}] = cpot[${c - 1}] + num[${c - 1}] = ${cpot[c - 1]} + ${num[c - 1]} = ${cpot[c]}`,
+                        { activeNum: c - 1, activeCpot: c });
                 }
 
-                /* ---------- ② 递推 cpot ---------- */
-                const cpot = new Array(Cols).fill(0);
-                steps.push(mk({
-                    phase: 'cpot',
-                    num: num.slice(),
-                    cpot: cpot.slice(),
-                    activeCpot: 0,
-                    description: '② 求各行起始位置：cpot[0] = 0，即 B 表第 0 行的非零元从下标 0 开始存放'
-                }));
-                for (let col = 1; col < Cols; col++) {
-                    cpot[col] = cpot[col - 1] + num[col - 1];
-                    steps.push(mk({
-                        phase: 'cpot',
-                        num: num.slice(),
-                        cpot: cpot.slice(),
-                        activeNum: col - 1,
-                        activeCpot: col,
-                        description: `cpot[${col}] = cpot[${col - 1}] + num[${col - 1}] = ${cpot[col - 1]} + ${num[col - 1]} = ${cpot[col]}（B 表第 ${col} 行的起始存放位置）`
-                    }));
-                }
-                steps.push(mk({
-                    phase: 'cpot',
-                    num: num.slice(),
-                    cpot: cpot.slice(),
-                    description: `位置表计算完成：cpot = [${cpot.join(', ')}]，num = [${num.join(', ')}]`
-                }));
-
-                /* ---------- ③ 逐项装入 B ---------- */
-                const B = new Array(terms).fill(null);
-                const work = cpot.slice();
-                for (let t = 0; t < terms; t++) {
-                    const it = A[t];
-                    const j = work[it.c];
-                    B[j] = { r: it.c, c: it.r, v: it.v };
-                    work[it.c]++;
-                    steps.push(mk({
-                        phase: 'place',
-                        B: B.map(x => (x ? { r: x.r, c: x.c, v: x.v } : null)),
-                        num: num.slice(),
-                        cpot: work.slice(),
-                        activeA: t,
-                        activeB: j,
-                        activeCpot: it.c,
-                        description: `③ 取 A 表第 ${t} 项 (${it.r},${it.c},${it.v})：转置后行号 = ${it.c}，直接定位 j = cpot[${it.c}] = ${j}，写入 B[${j}] = (${it.c},${it.r},${it.v})；cpot[${it.c}]++ → ${work[it.c]}（同列下一项的存放位置）`
-                    }));
-                }
-
-                steps.push(mk({
-                    phase: 'done',
-                    B: B.map(x => (x ? { r: x.r, c: x.c, v: x.v } : null)),
-                    num: num.slice(),
-                    cpot: cpot.slice(),
-                    description: `快速转置完成！B 表自然按行序有序。只扫描 A 表一遍：时间复杂度 O(Cols + Terms) = O(${Cols} + ${terms})，普通转置为 O(Cols × Terms) = O(${Cols} × ${terms})`
-                }));
-
+                snap('cpot', 8, `位置表计算完成：cpot = [${cpot.join(', ')}]，准备再次扫描 A 表`);
+                A.forEach(({ r, c, v }, t) => {
+                    const j = cpot[c]++;
+                    B[j] = { r: c, c: r, v };
+                    snap('place', 9, `③ 将 A[${t}] = (${r},${c},${v}) 转置，写入 B[${j}] = (${c},${r},${v})，cpot[${c}] 从 ${j} 增至 ${cpot[c]}`,
+                        { activeA: t, activeB: j, activeCpot: c });
+                });
+                snap('done', 10, '快速转置完成！先按列计数，再按位置写入。共扫描 A 表两遍，时间复杂度 O(Cols + Terms)，B 表按行有序。');
                 return steps;
             },
 
@@ -1969,113 +1421,53 @@
              */
             render(renderer, step) {
                 if (!renderer || !step) return;
-                const W = renderer.width;
-                const H = renderer.height;
-                const A = step.A || [];
-                const B = step.B || [];
-                const num = step.num || [];
-                const cpot = step.cpot || [];
-                const Cols = num.length;
-                const terms = A.length;
-
-                const pad = 28;
-                // 自适应：先按标尺测高，超出则整体压缩行高
-                let cellH = 28, gap = 6, labelH = 16;
-                const perRowA = Math.max(1, Math.floor((W - pad * 2 + gap) / 74));
-                const rowsA = Math.max(1, Math.ceil(Math.max(terms, 1) / perRowA));
-                const rowsB = Math.max(1, Math.ceil(Math.max(B.length, 1) / perRowA));
-                let needed = labelH * 3 + rowsA * (cellH + gap) + rowsB * (cellH + gap) +
-                    (cellH + gap) * 2 + 26 + 30;
-                if (needed > H - 16) {
-                    const f = (H - 16) / needed;
-                    cellH = Math.max(14, Math.floor(cellH * f));
-                    gap = Math.max(3, Math.floor(gap * f));
-                    labelH = Math.max(11, Math.floor(labelH * f));
-                }
-
-                const drawLabel = (text, y, color) => {
-                    renderer.drawText(text, pad + 86, y + labelH / 2, color || SM_COLORS.label, 12);
-                };
-
-                let y = 14;
-
-                /* ---- A 三元组表 ---- */
-                drawLabel('A 的三元组表（行序）', y);
-                y += labelH;
-                for (let t = 0; t < terms; t++) {
-                    const row = Math.floor(t / perRowA);
-                    const k = t % perRowA;
-                    const x = pad + k * 74;
-                    const yy = y + row * (cellH + gap);
-                    let color = SM_COLORS.default;
-                    if (step.activeA === t) {
-                        color = step.phase === 'place' ? SM_COLORS.modify : SM_COLORS.active;
-                    }
-                    renderer.drawRoundedRect(x, yy, 68, cellH, 4, color, `${A[t].r},${A[t].c},${A[t].v}`);
-                    renderer.drawText('(' + t + ')', x + 34, yy + cellH + 8, SM_COLORS.sub, 9);
-                }
-                y += rowsA * (cellH + gap) + 16;
-
-                /* ---- num 表 ---- */
-                drawLabel('num[col]：各列非零元个数', y);
-                y += labelH;
-                for (let col = 0; col < Cols; col++) {
-                    const x = pad + col * 38;
-                    let color = SM_COLORS.empty;
-                    if (step.activeNum === col) {
-                        color = step.phase === 'num' ? SM_COLORS.active : SM_COLORS.modify;
-                    }
-                    renderer.drawRect(x, y, 34, cellH, color, String(num[col]));
-                    renderer.drawText('col' + col, x + 17, y + cellH + 8, SM_COLORS.sub, 9);
-                }
-                y += cellH + 20;
-
-                /* ---- cpot 表 ---- */
-                drawLabel('cpot[col]：B 表各行起始位置', y);
-                y += labelH;
-                for (let col = 0; col < Cols; col++) {
-                    const x = pad + col * 38;
-                    const known = cpot[col] !== null && cpot[col] !== undefined;
-                    let color = SM_COLORS.empty;
-                    let text = '—';
-                    if (known) {
-                        text = String(cpot[col]);
-                        if (step.activeCpot === col) {
-                            color = step.phase === 'cpot' ? SM_COLORS.active : SM_COLORS.modify;
-                        } else if (step.phase === 'done') {
-                            color = SM_COLORS.done;
-                        }
-                    }
-                    renderer.drawRect(x, y, 34, cellH, color, text);
-                    renderer.drawText('col' + col, x + 17, y + cellH + 8, SM_COLORS.sub, 9);
-                }
-                y += cellH + 20;
-
-                /* ---- B 三元组表 ---- */
-                drawLabel('B 的三元组表（转置结果）', y, step.phase === 'done' ? SM_COLORS.done : SM_COLORS.label);
-                y += labelH;
-                for (let t = 0; t < B.length; t++) {
-                    const row = Math.floor(t / perRowA);
-                    const k = t % perRowA;
-                    const x = pad + k * 74;
-                    const yy = y + row * (cellH + gap);
-                    const it = B[t];
-                    if (it) {
-                        let color = SM_COLORS.done;
-                        if (step.activeB === t && step.phase === 'place') color = SM_COLORS.modify;
-                        renderer.drawRoundedRect(x, yy, 68, cellH, 4, color, `${it.r},${it.c},${it.v}`);
-                    } else {
-                        const ctx = renderer.ctx;
-                        if (ctx) {
+                const { A, B, num, cpot, phase } = step;
+                const { ctx, width, height } = renderer;
+                // 三元组与辅助数组都可折行，每行单独预留下标空间。
+                if (width <= 0 || height <= 0) return;
+                const scale = Math.min(1, width / 420);
+                const available = width / scale - 24;
+                const triplesPerRow = Math.floor(available / 64);
+                const colsPerRow = Math.floor(available / 26);
+                const rows = 2 * (Math.ceil(A.length / triplesPerRow) + Math.ceil(num.length / colsPerRow));
+                const rowH = Math.min(44, (height / scale - 80) / rows);
+                const cellH = rowH - 12;
+                const C = SM_COLORS;
+                ctx.save();
+                ctx.scale(scale, scale);
+                let y = 4;
+                function table(title, data, perRow, active, color, base = C.empty) {
+                    const isTriples = data === A || data === B;
+                    renderer.drawText(title, 12, y + 8, C.label, 12, 'left');
+                    y += 18;
+                    const stride = Math.min(isTriples ? 76 : 40, available / Math.min(perRow, data.length || 1));
+                    data.forEach((value, i) => {
+                        const x = 12 + (i % perRow) * stride;
+                        const top = y + Math.floor(i / perRow) * rowH;
+                        const w = stride - 4;
+                        const fill = i === active ? color : base;
+                        if (isTriples && value) {
+                            renderer.drawRoundedRect(x, top, w, cellH, 4, fill, `${value.r},${value.c},${value.v}`);
+                        } else if (isTriples) {
                             ctx.setLineDash([3, 3]);
-                            ctx.strokeStyle = '#cccccc';
+                            ctx.strokeStyle = '#ccc';
                             ctx.lineWidth = 1;
-                            ctx.strokeRect(x + 1, yy + 1, 66, cellH - 2);
+                            ctx.strokeRect(x, top, w, cellH);
                             ctx.setLineDash([]);
+                        } else {
+                            renderer.drawRect(x, top, w, cellH, fill, value ?? '—');
                         }
-                    }
-                    renderer.drawText('B[' + t + ']', x + 34, yy + cellH + 8, SM_COLORS.sub, 9);
+                        renderer.drawText(i, x + w / 2, top + cellH + 6, C.sub, 9);
+                    });
+                    y += Math.ceil(data.length / perRow) * rowH;
                 }
+
+                table('A 的三元组表（行序）', A, triplesPerRow, step.activeA, C.active, C.default);
+                table('num[col]：各列非零元个数', num, colsPerRow, step.activeNum, C.active);
+                table(phase === 'place' || phase === 'done' ? 'cpot[col]：下一写入位置' : 'cpot[col]：B 表各行起始位置',
+                    cpot, colsPerRow, step.activeCpot, phase === 'place' ? C.modify : C.active, phase === 'done' ? C.done : C.empty);
+                table('B 的三元组表（转置结果）', B, triplesPerRow, step.activeB, C.modify, C.done);
+                ctx.restore();
             }
         };
 

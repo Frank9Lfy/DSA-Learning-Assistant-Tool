@@ -4,22 +4,13 @@
    ======================================== */
 
 const KnowledgeView = (() => {
-  let expandedChapters = new Set(['ch1', 'ch2']);
+  const expandedChapters = new Set(['ch1', 'ch2']);
   let currentItemId = null;
 
-  // Build a flat list of all section IDs for prev/next navigation
-  let flatSections = [];
-
-  function buildFlatSections() {
-    flatSections = [];
-    CHAPTERS.forEach(ch => {
-      if (ch.children) {
-        ch.children.forEach(child => {
-          flatSections.push({ id: child.id, title: child.title, chapterId: ch.id, chapterTitle: ch.title });
-        });
-      }
-    });
-  }
+  // Chapter data is static. Keep sections in navigation order.
+  const flatSections = CHAPTERS.flatMap(ch => (ch.children || []).map(({ id, title }) => ({
+    id, title, chapterId: ch.id, chapterTitle: ch.title,
+  })));
 
   /**
    * Render chapter tree in sidebar
@@ -92,12 +83,9 @@ const KnowledgeView = (() => {
     const detail = DOM.$('#knowledge-detail');
     if (!detail) return;
 
-    // Expand parent chapter
-    CHAPTERS.forEach(ch => {
-      if (ch.children?.some(c => c.id === itemId)) {
-        expandedChapters.add(ch.id);
-      }
-    });
+    const idx = flatSections.findIndex(section => section.id === itemId);
+    const sectionInfo = flatSections[idx];
+    if (sectionInfo) expandedChapters.add(sectionInfo.chapterId);
 
     if (entry) {
       // Full knowledge entry exists
@@ -126,13 +114,12 @@ const KnowledgeView = (() => {
         html += `</div></div>`;
       }
 
-      html += renderPrevNextNav(itemId);
+      html += renderPrevNextNav(idx);
       html += `</div>`;
       detail.innerHTML = html;
 
     } else {
       // No detailed entry - show section info with placeholder
-      const sectionInfo = flatSections.find(s => s.id === itemId);
       const chapter = CHAPTERS.find(ch => ch.id === itemId);
 
       if (chapter) {
@@ -153,7 +140,7 @@ const KnowledgeView = (() => {
         html += `<a href="#/visualization" class="btn btn-outline btn-sm">📈 查看算法可视化</a>`;
         html += `<a href="#/ai-chat" class="btn btn-outline btn-sm">🤖 向AI助教提问</a>`;
         html += `</div></div>`;
-        html += renderPrevNextNav(itemId);
+        html += renderPrevNextNav(idx);
         html += `</div>`;
         detail.innerHTML = html;
       }
@@ -169,17 +156,12 @@ const KnowledgeView = (() => {
   /**
    * Render prev/next navigation buttons
    */
-  function renderPrevNextNav(itemId) {
-    const idx = flatSections.findIndex(s => s.id === itemId);
+  function renderPrevNextNav(idx) {
     if (idx < 0) return '';
 
-    const prev = idx > 0 ? flatSections[idx - 1] : null;
-    const next = idx < flatSections.length - 1 ? flatSections[idx + 1] : null;
-
-    // Check if this is the last section in its chapter
+    const prev = flatSections[idx - 1];
     const currentSection = flatSections[idx];
-    const chapterSections = flatSections.filter(s => s.chapterId === currentSection.chapterId);
-    const isLastInChapter = chapterSections[chapterSections.length - 1].id === itemId;
+    const next = flatSections[idx + 1];
 
     let html = `<div class="knowledge-nav mt-3" style="display:flex;justify-content:space-between;align-items:center;padding:16px 0;border-top:1px solid var(--border-light);margin-top:24px;gap:8px;flex-wrap:wrap">`;
 
@@ -193,10 +175,9 @@ const KnowledgeView = (() => {
     }
 
     // Middle: chapter quiz link (if last in chapter)
-    if (isLastInChapter) {
-      const chapterOfSection = CHAPTERS.find(ch => ch.id === currentSection.chapterId);
+    if (next?.chapterId !== currentSection.chapterId) {
       html += `<a href="#/quiz/${currentSection.chapterId}" class="btn btn-primary">
-        📝 进入${chapterOfSection ? chapterOfSection.title : currentSection.chapterTitle}测试
+        📝 进入${currentSection.chapterTitle}测试
       </a>`;
     }
 
@@ -241,10 +222,7 @@ const KnowledgeView = (() => {
   }
 
   return {
-    init() {
-      buildFlatSections();
-      renderChapterTree();
-    },
+    init: renderChapterTree,
     selectItem,
     toggleChapter,
 

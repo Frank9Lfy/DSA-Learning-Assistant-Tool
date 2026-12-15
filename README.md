@@ -12,7 +12,7 @@
 |------|------|
 | 📖 知识检索 | 10 章 80 个知识点，逐节详述 + 复杂度徽章 + C++ 代码；倒排索引全文搜索；每章末一键跳转章节测验 |
 | 🎓 交互教学 | 20 门分步课程（136 步），支持答题解锁、代码逐行阅读、键盘翻页和进度恢复 |
-| 📈 算法可视化 | 40 种 Canvas 演示，涵盖排序、线性表、树、图、查找、广义表和动态规划。支持播放、单步、调速、保存步骤位置。多数算法可自定义输入，循环队列与拓扑排序通过滑杆调整演示规模 |
+| 📈 算法可视化 | 40 种 Canvas 演示，涵盖排序、线性表、树、图、查找、广义表和动态规划。每步联动高亮配套代码，支持播放、单步、调速、保存步骤位置。多数算法可自定义输入，循环队列与拓扑排序通过滑杆调整演示规模 |
 | 💻 代码评判 | 21 道 C++17 编程题，使用 Piston 和 Godbolt 在线执行，提交后并行比对用例。模板库提供 55 个模板，支持搜索、复制和载入 |
 | 📝 练习测验 | 150 道独立单选题，支持章节与综合抽题、难度筛选、按题计时、答案与解析回顾 |
 | 📕 错题本 | 收藏答错或未作答的题，支持逐题重做、按筛选重练和 JSON 导入导出 |
@@ -34,7 +34,7 @@ python -m http.server 8000    # 或 npx http-server -p 8000
 # 浏览器访问 http://localhost:8000
 ```
 
-详细使用说明见 [QUICKSTART.md](QUICKSTART.md)。
+详细使用说明见 [快速开始](QUICKSTART.md)。模块职责、动画与代码的对应关系及待精简项见 [功能与代码审查](CODE_REVIEW.md)。
 
 浏览、答题、动画、写代码和使用模板可在本地进行。运行和提交代码需要联网。CodeMirror 未能加载时，代码评判仍可用普通文本编辑器编写代码。拓展资源中的外部页面需要联网打开。
 
@@ -96,7 +96,7 @@ dsa-review/
 └── tools/                        # 开发者工具（需 Node.js）
     ├── validate-knowledge.js     # 校验章节树与知识点一一对应
     ├── validate-questions.js    # 校验题库结构、答案索引和建议用时
-    ├── verify-viz-codelines.js  # 校验动画与旁边代码的行号联动
+    ├── verify-viz-codelines.js  # 校验演示步骤、配套代码和教学注释
     └── verify-judge-tests.js     # 用参考解 + Godbolt 真实编译验证题库用例
 ```
 
@@ -175,7 +175,7 @@ dsa-review/
 ```bash
 node tools/validate-knowledge.js     # 章节树 ⇆ 知识点 一一对应
 node tools/validate-questions.js     # 题库结构/答案索引/难度分布
-node tools/verify-viz-codelines.js   # 动画代码行号
+node tools/verify-viz-codelines.js   # 动画步骤、代码行和教学注释
 node tools/verify-judge-tests.js     # 需联网：参考解真实编译验证全部测试用例
 ```
 

@@ -93,12 +93,9 @@ const LessonPlayer = (() => {
     /**
      * 完成率统计（供课程列表头部展示）
      */
-    getStats() {
-      const all = getProgress();
-      const total = Object.keys(lessons).length;
-      let done = 0;
-      Object.keys(lessons).forEach(id => { if (all[id] && all[id].done) done++; });
-      return { total, done };
+    getStats(progress = getProgress()) {
+      const ids = Object.keys(lessons);
+      return { total: ids.length, done: ids.filter(id => progress[id]?.done).length };
     },
   };
 })();

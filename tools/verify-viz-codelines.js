@@ -1,29 +1,21 @@
-/* ═══════════════════════════════════════════════════════════════
- * verify-viz-codelines.js — 右侧代码面板回归校验（常驻）
- *
- * 校验三件事：
- *  1. 每个提供代码片段的算法，其生成步骤的 codeLine 全部落在
- *     1..lines.length 范围内（0 = 无行号，允许，用于错误提示步骤）；
- *  2. 片段行宽 ≤ 46 字符（面板宽 340px，13px 等宽字体）；
- *  3. 关键步骤的行号映射抽查（防片段重排后行号错位）。
- * 运行：node tools/verify-viz-codelines.js
- * ═══════════════════════════════════════════════════════════════ */
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
+// node tools/verify-viz-codelines.js
+// 使用页面的真实注册表与代码库，检查全部正常帧，再核对关键分支及画布状态。
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 
-global.window = {};
-const base = path.join(__dirname, '..', 'js', 'modules', 'visualization', 'algorithms');
-for (const f of ['sortViz.js', 'searchViz.js', 'graphViz.js', 'listViz.js', 'courseViz.js']) {
-    vm.runInThisContext(fs.readFileSync(path.join(base, f), 'utf8'), { filename: f });
+const env = vm.createContext({});
+env.window = env;
+const base = path.join(__dirname, '..', 'js', 'modules', 'visualization');
+for (const name of ['sort', 'search', 'graph', 'list', 'tree', 'course', 'view']) {
+    const file = name === 'view' ? 'vizView.js' : `algorithms/${name}Viz.js`;
+    vm.runInContext(fs.readFileSync(path.join(base, file), 'utf8'), env, { filename: file });
 }
-const SortViz = global.window.SortViz, SearchViz = global.window.SearchViz,
-    GraphViz = global.window.GraphViz, ListViz = global.window.ListViz, CourseViz = global.window.CourseViz;
+const { SortViz, SearchViz, GraphViz, ListViz, TreeViz, CourseViz, SparseMatrixViz, VizView } = env;
+const lib = VizView._codeLibraryMap();
+const triples = [{ r: 0, c: 1, v: 9 }, { r: 1, c: 0, v: 3 }, { r: 1, c: 1, v: 2 }];
 
-const lib = Object.assign({},
-    SortViz.code, SearchViz.code, GraphViz.code, ListViz.code, CourseViz.code);
-
-// 每个片段 key 生成步骤的入口（模拟 vizView.loadAlgorithm 的调用形态）
 const gens = {
     'bubble-sort': () => SortViz.bubbleSort([5, 2, 8, 1, 9, 3]),
     'selection-sort': () => SortViz.selectionSort([5, 2, 8, 1, 9, 3]),
@@ -54,53 +46,57 @@ const gens = {
     'glist-build': () => CourseViz.glistBuild('(a,(b,c),d)'),
     'glist-depth': () => CourseViz.glistDepth('(a,(b,c),d)'),
     'glist-print': () => CourseViz.glistPrint('(a,(b,c),d)'),
+    'list-reverse': () => ListViz.listReverse([5, 8, 2]),
+    'array-insert': () => CourseViz.arrayInsert([5, 8, 2], 1, 4),
+    'array-delete': () => CourseViz.arrayDelete([5, 8, 2], 1),
+    'bst-insert': () => TreeViz.bstInsert([5, 3, 8, 5]),
+    'bst-delete': () => TreeViz.bstDelete([5, 3, 8, 6, 9, 7], 5),
+    'huffman': () => CourseViz.huffman([2, 3, 5, 7]),
+    'avl-insert': () => CourseViz.avlInsert([10, 20, 30, 40, 50, 25]),
+    'btree-insert': () => CourseViz.btreeInsert([5, 3, 7, 4, 2]),
+    'ortho-list': () => CourseViz.orthoList(triples, 2, 2),
+    'sparse-transpose': () => SparseMatrixViz.fastTranspose(triples, 2, 2),
+    'glist-headtail': () => CourseViz.glistHeadTail('(a,(b,c),d)'),
 };
 
-let failures = 0;
-const fail = (msg) => { failures++; console.log('  ✗ ' + msg); };
+// 不能仅遍历已有片段，否则漏配代码的算法会被跳过。
+const keys = Object.keys(VizView.algorithms).sort();
+assert.deepEqual(Object.keys(lib).sort(), keys, '注册表与代码库不一致');
+assert.deepEqual(Object.keys(gens).sort(), keys, '缺少测试入口');
+assert.deepEqual(Array.from(VizView.algoGroups.flatMap(g => g.keys)).sort(), keys, '菜单重复或缺项');
 
-/* ① codeLine 全部在片段范围内 */
-for (const key of Object.keys(lib)) {
-    const spec = lib[key];
-    const n = spec.lines.length;
-    const gen = gens[key];
-    if (typeof gen !== 'function') { fail(`${key}: 校验表缺少生成入口`); continue; }
-    const steps = gen();
-    if (!steps.length) { fail(`${key}: 未生成任何步骤`); continue; }
-    const bad = steps.filter(s => s.codeLine !== 0 && s.codeLine !== undefined &&
-        !(Number.isInteger(s.codeLine) && s.codeLine >= 1 && s.codeLine <= n));
-    const noLine = steps.filter(s => !s.codeLine).length;
-    if (bad.length) {
-        fail(`${key}: ${bad.length} 步 codeLine 越界（片段共 ${n} 行）`);
-        bad.slice(0, 3).forEach(s => console.log(`      codeLine=${s.codeLine} "${(s.description || '').slice(0, 40)}"`));
+let frames = 0;
+function verify(key, steps) {
+    const { lines } = lib[key];
+    assert.ok(steps.length, key + ' 没有步骤');
+    for (const [index, step] of steps.entries()) {
+        const n = step.codeLine;
+        assert.ok(Number.isInteger(n) && lines[n - 1]?.trim(),
+            `${key} 第 ${index + 1} 步无法高亮第 ${n} 行 · ${step.description}`);
     }
-    // 有行号的步骤占比（结构演示步骤允许无行号，但算法主体步骤必须有）
-    const withLine = steps.length - noLine;
-    if (withLine < Math.ceil(steps.length * 0.8)) {
-        fail(`${key}: 仅 ${withLine}/${steps.length} 步带行号（<80%）`);
-    }
-    console.log(`✓ ${key.padEnd(18)} 片段 ${String(n).padStart(2)} 行 · 步骤 ${String(steps.length).padStart(3)} · 带行号 ${withLine}`);
+    frames += steps.length;
+    return steps;
 }
 
-/* ② 片段行宽 */
-for (const key of Object.keys(lib)) {
-    for (let i = 0; i < lib[key].lines.length; i++) {
-        const w = lib[key].lines[i].length;
-        if (w > 46) fail(`${key} 第 ${i + 1} 行过宽（${w} > 46 字符）`);
-    }
+const runs = {};
+for (const key of keys) {
+    lib[key].lines.forEach((line, i) => {
+        assert.ok(line.length <= 46 && !line.includes('\n'), `${key} 第 ${i + 1} 行超宽或含换行`);
+    });
+    runs[key] = verify(key, gens[key]());
 }
 
-/* ③ 关键行号映射抽查（片段重排会在这里暴露） */
-const spot = (key, predicate, wantLine, label) => {
-    const steps = gens[key]();
-    const st = steps.find(predicate);
-    if (!st) { fail(`${key}: 找不到抽查步骤「${label}」`); return; }
-    if (st.codeLine !== wantLine) {
-        fail(`${key}「${label}」行号 ${st.codeLine} ≠ 期望 ${wantLine}（第 ${st.codeLine} 行是「${lib[key].lines[st.codeLine - 1]}」，期望行是「${lib[key].lines[wantLine - 1]}」）`);
-    } else {
-        console.log(`✓ ${key}「${label}」→ 第 ${wantLine} 行 (${lib[key].lines[wantLine - 1].trim().slice(0, 34)})`);
+// 既有行号检查改为覆盖所有同类操作，同时可直接校验实际高亮的语句。
+function spot(key, predicate, expected, label, steps = runs[key]) {
+    const matches = steps.filter(predicate);
+    assert.ok(matches.length, `${key} 找不到步骤「${label}」`);
+    for (const step of matches) {
+        const line = lib[key].lines[step.codeLine - 1];
+        const context = `${key}「${label}」第 ${step.codeLine} 行 ${line} · ${step.description}`;
+        if (expected instanceof RegExp) assert.match(line, expected, context);
+        else assert.equal(step.codeLine, expected, context);
     }
-};
+}
 spot('quick-sort', s => /^选择基准元素 pivot/.test(s.description), 8, '选基准');
 spot('quick-sort', s => /把它交换到左侧/.test(s.description), 13, '小于区交换');
 spot('binary-search', s => /目标在右半部分/.test(s.description), 8, 'low=mid+1');
@@ -123,5 +119,117 @@ spot('glist-build', s => /——原子 /.test(s.description), 8, '原子入链')
 spot('glist-depth', s => /递归求其深度/.test(s.description), 7, '递归子表');
 spot('glist-print', s => /本层扫描结束/.test(s.description), 10, '离开输出右括号');
 
-console.log(failures === 0 ? '\n结果：全部通过' : `\n结果：${failures} 项未通过`);
-process.exit(failures === 0 ? 0 : 1);
+spot('bubble-sort', s => s.type === 'swap', /swap\(arr\[j\]/, '交换相邻元素');
+spot('selection-sort', s => /更新最小值索引/.test(s.description), /minIdx = j/, '更新最小值');
+spot('insertion-sort', s => s.type === 'compare', /arr\[j\] > key/, '与暂存值比较');
+spot('merge-sort', s => s.type === 'compare', /L\[i\] <= R\[j\]/, '比较左右缓冲区');
+spot('heap-sort', s => /已排序就位/.test(s.description), /heapify\(arr, i, 0\)/, '缩小堆后调整');
+spot('linear-search', s => s.countCompare, /arr\[i\] == key/, '顺序比较');
+spot('graph-dfs', s => /^回溯/.test(s.description), /回溯/, '递归返回');
+spot('list-delete', s => /执行 p->next/.test(s.description), /p->next = q->next/, '绕过待删节点');
+spot('list-reverse', s => /执行 curr->next/.test(s.description), /curr->next = prev/, '反向链接');
+spot('array-insert', s => /后移到/.test(s.description), /a\[i \+ 1\] = L.a\[i\]/, '向后搬移');
+spot('array-delete', s => /前移到/.test(s.description), /a\[i\] = L.a\[i \+ 1\]/, '向前搬移');
+spot('bst-insert', s => /跳过重复值/.test(s.description), /continue/, '拒绝重复键');
+spot('bst-delete', s => /沿左分支/.test(s.description), /while .*left/, '查找中序后继');
+spot('heap-build', s => s.countSwap, /swap/, '交换下沉');
+spot('huffman', s => /WPL 累计/.test(s.description), /WPL \+=/, '合并后累加权值');
+spot('avl-insert', s => /^RL 型/.test(s.description), /RL.*右旋.*左旋/, '右左双旋');
+spot('topo-sort', s => /删除边/.test(s.description), /--indeg/, '删除出边');
+spot('sparse-transpose', s => s.phase === 'place', /B\[cpot\[a.c\]\+\+\]/, '转置后写入');
+spot('ortho-list', s => s.nodes.length === 1, /行尾追加.*列尾追加/, '链入行列');
+spot('btree-insert', s => /新根/.test(s.description), /新根/, '根分裂');
+spot('glist-headtail', s => /^tail\(L\)/.test(s.description), /tail\(L\) =/, '求表尾');
+
+// 行号合法仍可能指向错误分支。核对操作前后的状态，包含普通输入走不到的情况。
+for (const s of runs.kmp.filter(s => s.phase === 'match')) {
+    assert.equal(s.align, s.i - s.j);
+    if (s.result === 'shift') assert.equal(s.j, s.next[s.readNext]);
+}
+const deletion = runs['bst-delete'];
+assert.notEqual(deletion[1].highlights[5], deletion[2].highlights[5], '比较帧被后续删除颜色污染');
+assert.equal(deletion.at(-1).tree.right.left.val, 7, '后继的右子树丢失');
+const transpose = runs['sparse-transpose'];
+for (const s of transpose.filter(s => s.phase === 'place')) {
+    const { r, c, v } = s.A[s.activeA];
+    const b = s.B[s.activeB];
+    assert.deepEqual([b.r, b.c, b.v, s.cpot[c]], [c, r, v, s.activeB + 1]);
+}
+assert.deepEqual(transpose.at(-1).cpot, transpose.at(-2).cpot, '完成时写入位置回退');
+
+const branch = (key, steps, match, code) => spot(key, s => match.test(s.description), code, match, verify(key, steps));
+branch('binary-search', SearchViz.binarySearch([1, 4, 9], 2), /目标在左半部分/, /high = mid - 1/);
+branch('linear-search', SearchViz.linearSearch([1], 0), /未找到/, /return -1/);
+branch('list-delete', ListViz.listDelete([0], 0), /执行 head/, /head = q->next/);
+branch('bst-delete', TreeViz.bstDelete([1], 2), /不在树中/, /reportMissing/);
+branch('bst-preorder', CourseViz.treeTraverse([1, 2], 'pre'), /^右孩子/, /push\(node.right\)/);
+branch('dp-knapsack', CourseViz.dpKnapsack({ W: 2, items: [{ w: 2, v: 1 }] }), /，选第/, / = take/);
+branch('topo-sort', CourseViz.topoSort({ n: 2, edges: [{ u: 1, v: 2 }, { u: 2, v: 1 }] }), /存在回路/, /return -1/);
+
+branch('bst-delete', TreeViz.bstDelete([1], 1), /断开指向/, /\*p = nullptr/);
+branch('bst-delete', TreeViz.bstDelete([1, 2], 1), /用子节点/, /q->left \?/);
+branch('graph-dijkstra', GraphViz.dijkstra([[0, 0], [0, 0]], 0), /均不可达/, /dist 有限/);
+branch('hash-probe', CourseViz.hashProbe([0, 1, 2, 3, 4, 5, 6, 7], 7), /表满/, /i == m/);
+branch('glist-headtail', CourseViz.glistHeadTail('()'), /不能取/, /空表/);
+branch('dp-knapsack', CourseViz.dpKnapsack({ W: 1, items: [{ w: 1, v: 1 }, { w: 1, v: 1 }] }),
+    /，不选第 2 件/, /take >/);
+
+for (const [type, data] of Object.entries({ LL: [3, 2, 1], LR: [3, 1, 2], RR: [1, 2, 3], RL: [1, 3, 2] })) {
+    const steps = verify('avl-insert', CourseViz.avlInsert(data));
+    const rotation = steps.findIndex(s => s.description.startsWith(type + ' 型'));
+    assert.ok(rotation > 0 && lib['avl-insert'].lines[steps[rotation].codeLine - 1].includes(type));
+    assert.equal(steps[rotation - 1].root.bf, type.startsWith('L') ? -2 : 2, '课程按右高减左高定义 bf');
+    assert.equal(steps[rotation].root.key, 2);
+}
+for (let k = 3; k <= 8; k++) {
+    const steps = verify('circular-queue', CourseViz.circularQueue(k));
+    for (const [phrase, line] of [['队满，入队失败', 4], ['队空，出队失败', 11], ['rear 后移', 6], ['front 后移', 13]]) {
+        spot('circular-queue', s => s.description.includes(phrase), line, phrase, steps);
+    }
+    assert.equal(steps.filter(s => s.description.includes('回绕到开头')).length, 2);
+}
+
+// 用实际播放器验证中途恢复、回退和重置。恢复时不得先触发首帧。
+vm.runInContext(fs.readFileSync(path.join(base, 'animator.js'), 'utf8'), env);
+const player = new env.Animator();
+const played = [];
+player.onStep((i, step) => played.push([i, step.codeLine]));
+const shift = runs.kmp.findIndex(s => s.result === 'shift');
+player.loadSteps(runs.kmp, shift);
+player.prev();
+player.next();
+player.reset();
+assert.deepEqual(played, [[shift, 18], [shift - 1, 15], [shift, 18], [0, 3]]);
+
+// 对话框输入错误时，之前的动画数据与滑杆不能被部分覆盖。
+const slider = { value: 4 };
+env.document = { getElementById: id => id === 'viz-size' ? slider : null };
+VizView.currentCategory = 'ortho';
+assert.equal(VizView._applyCustomInput('0,0,12; 29,29,-8'), undefined);
+const matrix = VizView.currentTriples;
+assert.deepEqual([matrix.rows, matrix.cols, slider.value], [30, 30, 2]);
+assert.match(VizView._applyCustomInput('1,0,3;1,0,5'), /重复/);
+assert.equal(VizView.currentTriples, matrix);
+assert.equal(slider.value, 2);
+assert.equal(VizView._parseExprInput('a+()').ok, false);
+assert.equal(VizView._parseKnapsackInput('5; 1 2; 3 4').items.length, 2);
+
+// 互动教学也使用 CodeWalkthrough。初始选中行要有注释，每条注释都要落在语句上。
+for (const part of [1, 2]) {
+    const file = path.join(base, '../teaching', `lessons-data-${part}.js`);
+    vm.runInContext(fs.readFileSync(file, 'utf8'), env, { filename: file });
+}
+let notes = 0;
+for (const [lesson, { steps }] of Object.entries(env.LessonData)) {
+    for (const { code, title } of steps) {
+        if (!code) continue;
+        const lines = code.code.split('\n');
+        assert.ok(code.explanations[code.activeLine], `${lesson}「${title}」默认选中行没有注释`);
+        for (const n of Object.keys(code.explanations)) {
+            assert.ok(lines[n - 1]?.replace(/\/\/.*/, '').match(/[^\s{}]/), `${lesson}「${title}」注释行 ${n} 无对应语句`);
+            notes++;
+        }
+    }
+}
+
+console.log(`通过 · ${keys.length} 种算法 · ${frames} 步，含分支、代码语句和画布状态校验 · ${notes} 条教学注释`);

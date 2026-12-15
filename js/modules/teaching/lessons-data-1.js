@@ -202,7 +202,7 @@ bool SeqList<T, E>::Remove(int i, E& x) {
         content: `<p>课件版本：i = 0 表示插到首元结点之前，需要单独处理。</p>`,
         code: {
           lang: 'cpp',
-          activeLine: 11,
+          activeLine: 12,
           code: `bool List::Insert(int i, int x) {
     // 将 x 插入到第 i 个结点之后。i=0 表示插在首元结点之前
     if (first == NULL || i == 0) {         // 空表或首元结点前
@@ -227,9 +227,9 @@ bool SeqList<T, E>::Remove(int i, E& x) {
           explanations: {
             3: '空表或插在最前面：新结点直接当首元结点，头指针改指它。',
             9: '从 first 出发走 i-1 步找到第 i 个结点（新结点要插在它后面）。',
-            11: 'current 走出了表尾说明 i 越界，报错返回。',
-            15: '① 新结点先记住后继——这行必须在②之前！',
-            16: '② 前驱改指新结点，插入完成。',
+            12: 'current 走出了表尾说明 i 越界，报错返回。',
+            16: '① 新结点先记住后继——这行必须在②之前！',
+            17: '② 前驱改指新结点，插入完成。',
           },
         },
       },
@@ -266,7 +266,7 @@ bool List<T>::Remove(int i, T& x) {
 两步后: h ──▶ 2 ──▶ 1  first ──▶ 3         （2 掉头指向 1）</pre>`,
         code: {
           lang: 'cpp',
-          activeLine: 7,
+          activeLine: 8,
           code: `void List::Inverse() {
     LinkNode *h = NULL;              // 反转后的头
     LinkNode *p = first->link;       // 当前待处理结点
@@ -404,7 +404,7 @@ bool List<T>::Remove(int i, T& x) {
         content: `<p>课件 Calculator 类的骨架：扫描字符，操作数压栈，运算符交给 DoOperator 处理。</p>`,
         code: {
           lang: 'cpp',
-          activeLine: 8,
+          activeLine: 7,
           code: `void Calculator::Run() {
     char ch;  double newoperand;
     while (cin >> ch, ch != ';') {       // ';' 为表达式结束符
@@ -433,10 +433,10 @@ void Calculator::DoOperator(char op) {
           explanations: {
             3: '逐字符读入，读到约定的结束符 ; 停止。',
             6: '五类运算符都走"弹两个数、算、压回"的统一流程。',
-            9: '默认分支说明读到了操作数的第一个字符，putback 后按数字重新读完整。',
-            11: '操作数进栈，等待它后面的运算符。',
-            18: 'Get2Operands 先弹出的是右操作数 right，再弹出左操作数 left。',
-            21: '减法用 left − right：因为 left 是后弹出的（更靠左的操作数）。',
+            7: '默认分支说明读到了操作数的第一个字符，putback 后按数字重新读完整。',
+            9: '操作数进栈，等待它后面的运算符。',
+            16: 'Get2Operands 先弹出的是右操作数 right，再弹出左操作数 left。',
+            19: '减法用 left − right：因为 left 是后弹出的（更靠左的操作数）。',
           },
         },
       },
@@ -510,10 +510,10 @@ C: 空       C: 空       C: 盘n      C: 盘1~n  ✓</pre>`,
     }
 }`,
           explanations: {
-            2: '递归出口：只有一个盘时直接从 A 移到 C。',
-            5: '① 注意参数顺序：借助于 C，所以第三个参数（辅助柱）是 C。',
-            6: '② 此时 A 上只剩最大盘，直接移到目标柱 C 并打印。',
-            7: '③ 现在问题变成"把 n-1 个盘从 B 借 A 移到 C"，柱子角色轮换。',
+            3: '递归出口：只有一个盘时直接从 A 移到 C。',
+            6: '① 注意参数顺序：借助于 C，所以第三个参数（辅助柱）是 C。',
+            7: '② 此时 A 上只剩最大盘，直接移到目标柱 C 并打印。',
+            8: '③ 现在问题变成"把 n-1 个盘从 B 借 A 移到 C"，柱子角色轮换。',
           },
         },
       },
@@ -650,9 +650,9 @@ bool SeqQueue<E>::DeQueue(E& x) {       // 出队
             2: '队空：front 追平 rear。',
             3: '队满：rear 的下一格是 front。牺牲的正是 front 前那一格。',
             4: '长度公式加 maxSize 再取模，保证 rear < front（绕回）时结果非负。',
-            10: '先写入数据，再移动指针；顺序颠倒会留下脏数据。',
-            11: '取模让 rear 从 maxSize−1 跳回 0。',
-            19: '出队同理：先取值再前移，front 不会真正"删除"数据，只是放弃它。',
+            9: '先写入数据，再移动指针；顺序颠倒会留下脏数据。',
+            10: '取模让 rear 从 maxSize−1 跳回 0。',
+            18: '出队同理：先取值再前移，front 不会真正"删除"数据，只是放弃它。',
           },
         },
       },
@@ -775,7 +775,7 @@ j=7: next[6]=0。p[6]=a = p[0]=a → next[7] = 1 ✓</code></pre>
         content: `<p>匹配主过程 fastFind：注意 <b>posT（目标指针）永远不会回退</b>。</p>`,
         code: {
           lang: 'cpp',
-          activeLine: 6,
+          activeLine: 7,
           code: `int AString::fastFind(AString& pat, int k, int next[]) const {
     // 从 k 开始找 pat 在 this 串中的位置，失败返回 -1
     int posP = 0, posT = k;              // 模式指针 / 目标指针
@@ -790,9 +790,9 @@ j=7: next[6]=0。p[6]=a = p[0]=a → next[7] = 1 ✓</code></pre>
 }`,
           explanations: {
             3: 'posP 指模式串、posT 指目标串，都从约定起点出发。',
-            6: 'posP == -1 表示模式已退无可退（next[0] 的情形），此时相当于"目标进一、模式归零"。',
-            7: '匹配则两个指针同时前进。',
-            8: 'KMP 的灵魂一句：目标指针 posT 原地不动，模式指针跳到 next[posP]。',
+            7: 'posP == -1 表示模式已退无可退（next[0] 的情形），此时相当于"目标进一、模式归零"。',
+            8: '匹配则两个指针同时前进。',
+            9: 'KMP 的灵魂一句：目标指针 posT 原地不动，模式指针跳到 next[posP]。',
             11: 'posP 走完整个模式串说明匹配成功，起始位置 = posT − lengthP。',
           },
         },
@@ -966,7 +966,7 @@ L ──▶ ┌──────┐    ┌───────┐    ┌──
         content: `<p>从书写串建立存储结构：遇 <code>(</code> 先建表头结点，再逐个读元素——原子直接建结点，子表<b>递归</b>建立后用 hlink 挂上；每个结点接在同层链尾。</p>`,
         code: {
           lang: 'cpp',
-          activeLine: 8,
+          activeLine: 7,
           code: `// 从书写串 s 建立广义表，返回表头结点；s 随递归前移（引用传递）
 GenListNode* Create(const char*& s) {
     if (*s == '(') s++;                    // 跳过 '('
@@ -994,10 +994,10 @@ GenListNode* Create(const char*& s) {
             3: '每个表对应一次调用：进来先消费掉自己的左括号。',
             5: '表头结点 utype=0；ref=1 表示当前有一个名字引用它。',
             7: 'tail 始终指向同层链最后一个结点，新结点 O(1) 接上。',
-            10: '子表结点 utype=2：递归调用返回子表的表头，hlink 指向它。',
-            13: '原子结点 utype=1：info 存字符值。注意 s++ 消费掉这个原子。',
-            18: '先接链再跳逗号——逗号是"元素之间"的分隔符，最后一个元素后面没有逗号。',
-            20: '消费右括号后返回，调用者的 s 已越过整个子表，正好接着读外层逗号。',
+            12: '子表结点 utype=2：递归调用返回子表的表头，hlink 指向它。',
+            15: '原子结点 utype=1：info 存字符值。注意 s++ 消费掉这个原子。',
+            19: '先接链再跳逗号——逗号是"元素之间"的分隔符，最后一个元素后面没有逗号。',
+            21: '消费右括号后返回，调用者的 s 已越过整个子表，正好接着读外层逗号。',
           },
         },
       },
@@ -1026,7 +1026,7 @@ int GenList<T>::depth(GenListNode<T> *ls) {
             5: 'm 累计本层扫到的最大子表深度，原子对 m 没有贡献（深度 0）。',
             8: '只对 utype=2（子表）的结点递归；沿 hlink 进入子表的表头结点。',
             9: '递归返回子表深度 n，比 m 大就更新——对应定义里的 max。',
-            12: '整个结构每个结点只访问一次，时间 O(结点数)，递归栈深 O(表的深度)。',
+            13: '整个结构每个结点只访问一次，时间 O(结点数)，递归栈深 O(表的深度)。',
           },
         },
       },
@@ -1035,7 +1035,7 @@ int GenList<T>::depth(GenListNode<T> *ls) {
         content: `<p>打印（输出书写形式）与建立互为逆过程：进入子表输出 <code>(</code>，沿 tlink 扫元素——原子输出值、子表递归，元素间补逗号——离开时输出 <code>)</code>。</p>`,
         code: {
           lang: 'cpp',
-          activeLine: 3,
+          activeLine: 4,
           code: `void Print(GenListNode* ls) {              // ls 指向表头结点
     cout << '(';                          // 进入：输出左括号
     for (GenListNode* p = ls->tlink; p; p = p->tlink) {

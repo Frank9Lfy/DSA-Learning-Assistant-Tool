@@ -390,13 +390,33 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
-  height: calc(100% - 110px);
+  height: calc(100% - 90px);
+}
+
+#viz-data-form {
+  display: grid;
+  gap: var(--space-sm);
+}
+
+#viz-data-form textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}
+
+#viz-data-form [role="alert"] {
+  color: var(--accent-danger);
+  overflow-wrap: anywhere;
+}
+
+#viz-data-form > div:last-child {
+  text-align: right;
 }
 
 .viz-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-md);
+  gap: var(--space-sm) var(--space-md);
   align-items: center;
   padding: var(--space-sm) var(--space-md);
   background: var(--bg-card);
@@ -429,23 +449,25 @@
   min-height: 0;
 }
 
-/* 画布 + 代码面板并排行（vizView._injectCodePanel 动态注入） */
+/* 画布和代码面板共享可用高度 */
 .viz-main {
   flex: 1;
   display: flex;
   gap: var(--space-sm);
-  min-height: 0;
+  min-height: 320px;
 }
 
 .viz-canvas-box {
+  position: relative;
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
 }
 
 #viz-canvas {
-  flex: 1;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   background: var(--bg-card);
   border: 1px solid var(--border-light);
   border-radius: var(--border-radius-lg);
@@ -482,6 +504,7 @@
 }
 
 .viz-code-body {
+  background: #1e1e2e;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -492,16 +515,19 @@
   border-radius: 0;
 }
 
-.viz-code-body .cw-note-panel {
-  display: none;   /* 可视化场景不使用行注释面板 */
+.viz-code-body .cw-code code {
+  white-space: normal;
 }
 
-.viz-code-empty {
-  padding: 28px 16px;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  text-align: center;
-  line-height: 1.9;
+.viz-code-body .cw-line {
+  padding: 0 6px;
+  transition: none;
+}
+
+.viz-code-body .cw-line-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .viz-code-toggle {
@@ -519,11 +545,14 @@
   cursor: pointer;
 }
 
-/* 窄屏：画布优先，代码面板自动让位（画布过窄时多个渲染器会拥挤） */
+/* 窄屏保留画布宽度，高亮代码放在画布下方。 */
 @media (max-width: 1080px) {
-  .viz-code-panel.visible {
-    display: none;
-  }
+  .viz-layout { height: auto; }
+  .viz-controls > div { flex-wrap: wrap; }
+  #view-visualization { padding-inline: var(--space-md); }
+  .viz-main { flex-direction: column; }
+  .viz-canvas-box { flex: none; height: 340px; }
+  .viz-code-panel { width: 100%; height: 210px; }
 }
 
 .viz-description {
@@ -532,7 +561,6 @@
   border: 1px solid var(--border-light);
   border-radius: var(--border-radius);
   margin-top: var(--space-sm);
-  /* 略微放大解释文字（原 --font-size-sm = 0.875rem），并放宽行距便于阅读长句 */
   font-size: 0.95rem;
   line-height: 1.65;
   min-height: 64px;

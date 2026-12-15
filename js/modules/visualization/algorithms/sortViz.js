@@ -5,14 +5,6 @@
 (function () {
     'use strict';
 
-    const COLORS = {
-        default: '#4a90d9',
-        comparing: '#f5a623',
-        swapping: '#e74c3c',
-        sorted: '#2ecc71',
-        active: '#9b59b6'
-    };
-
     /* ── 右侧代码面板配套片段 ─────────────────────────────
      * 每项 { title, lines }：lines 为逐行字符串（1-based 行号与
      * 生成器步骤里的 codeLine 对应）。片段与动画严格同构：
@@ -31,7 +23,7 @@
                 '    }',
                 '    // 一轮结束：arr[n-1-i] 已就位',
                 '  }',
-                '}',
+                '} // 冒泡排序完成',
             ],
         },
         'selection-sort': {
@@ -47,8 +39,8 @@
                 '    }',
                 '    if (minIdx != i)',
                 '      swap(arr[i], arr[minIdx]);',
-                '  }',
-                '}',
+                '  } // arr[i] 已就位',
+                '} // 选择排序完成',
             ],
         },
         'insertion-sort': {
@@ -64,7 +56,7 @@
                 '    }',
                 '    arr[j + 1] = key;',
                 '  }',
-                '}',
+                '} // 插入排序完成',
             ],
         },
         'merge-sort': {
@@ -76,37 +68,37 @@
                 '  mergeSort(arr, lo, mid);',
                 '  mergeSort(arr, mid + 1, hi);',
                 '  merge(arr, lo, mid, hi);',
-                '}',
-                'void merge(int a[], int lo, int mid, int hi) {',
-                '  // 复制左右段 L=arr[lo..mid] R=arr[mid+1..hi]',
+                '} // 当前区间归并完成',
+                'void merge(int arr[], int lo,int mid,int hi){',
+                '  auto [L,R] = copyHalves(arr, lo, mid, hi);',
                 '  int i = 0, j = 0, k = lo;',
-                '  while (i < L.len && j < R.len) {',
+                '  while (i < L.size() && j < R.size()) {',
                 '    if (L[i] <= R[j])',
                 '      arr[k++] = L[i++];',
                 '    else',
                 '      arr[k++] = R[j++];',
                 '  }',
-                '  while (i < L.len) arr[k++] = L[i++];',
-                '  while (j < R.len) arr[k++] = R[j++];',
+                '  while (i < L.size()) arr[k++] = L[i++];',
+                '  while (j < R.size()) arr[k++] = R[j++];',
                 '}',
             ],
         },
         'quick-sort': {
-            title: '快速排序（挖坑法：基准归位 + 双侧递归）',
+            title: '快速排序（Lomuto 分区，末元素为基准）',
             lines: [
                 'void quickSort(int arr[], int low, int high) {',
                 '  if (low >= high) return;',
                 '  int pi = partition(arr, low, high);',
                 '  quickSort(arr, low, pi - 1);',
                 '  quickSort(arr, pi + 1, high);',
-                '}',
+                '} // 当前区间排序完成',
                 'int partition(int arr[], int low, int high) {',
                 '  int pivot = arr[high];',
                 '  int i = low - 1;',
                 '  for (int j = low; j < high; j++) {',
                 '    if (arr[j] < pivot) {',
                 '      i++;',
-                '      swap(arr[i], arr[j]);',
+                '      if (i != j) swap(arr[i], arr[j]);',
                 '    }',
                 '  }',
                 '  swap(arr[i + 1], arr[high]);',
@@ -124,7 +116,7 @@
                 '    swap(arr[0], arr[i]);',
                 '    heapify(arr, i, 0);',
                 '  }',
-                '}',
+                '} // 堆排序完成',
                 'void heapify(int arr[], int n, int i) {',
                 '  int largest = i;',
                 '  int l = 2 * i + 1, r = 2 * i + 2;',
@@ -141,318 +133,112 @@
         },
     };
 
+    // 六种排序共用快照，避免后续修改数组或就位标记时改变已记录的画面。
+    function sortTrace(data) {
+        const arr = data.slice(), sorted = new Set(), steps = [];
+        function snap(codeLine, type, indices, description, auxLabel) {
+            steps.push({ type, indices, values: arr.slice(), sorted: [...sorted], codeLine, description, auxLabel });
+        }
+        function finish(codeLine, description) {
+            for (let i = 0; i < arr.length; i++) sorted.add(i);
+            snap(codeLine, 'set', [], description);
+            return steps;
+        }
+        return { arr, sorted, snap, finish };
+    }
+
     const SortViz = {
-
-        /**
-         * Generate bubble sort animation steps
-         * @param {Array} data - Array of numbers
-         * @returns {Array} steps array
-         */
         bubbleSort(data) {
-            const arr = data.slice();
-            const steps = [];
-            const sorted = new Set();
-
-            steps.push({
-                type: 'highlight',
-                indices: [],
-                values: arr.slice(),
-                codeLine: 1,
-                description: '开始冒泡排序：重复比较相邻元素，将较大元素冒泡到末尾'
-            });
-
+            const { arr, sorted, snap, finish } = sortTrace(data);
+            snap(1, 'highlight', [], '开始冒泡排序：重复比较相邻元素，将较大元素冒泡到末尾');
             for (let i = 0; i < arr.length - 1; i++) {
-                for (let j = 0; j < arr.length - 1 - i; j++) {
-                    steps.push({
-                        type: 'compare',
-                        indices: [j, j + 1],
-                        values: arr.slice(),
-                        codeLine: 4,
-                        description: `比较 arr[${j}]=${arr[j]} 和 arr[${j + 1}]=${arr[j + 1]}`
-                    });
-
+                const end = arr.length - 1 - i;
+                for (let j = 0; j < end; j++) {
+                    snap(4, 'compare', [j, j + 1], `比较 arr[${j}]=${arr[j]} 和 arr[${j + 1}]=${arr[j + 1]}`);
                     if (arr[j] > arr[j + 1]) {
                         [arr[j], arr[j + 1]] = [arr[j + 1], arr[j]];
-                        steps.push({
-                            type: 'swap',
-                            indices: [j, j + 1],
-                            values: arr.slice(),
-                            codeLine: 5,
-                            description: `${arr[j + 1]} > ${arr[j]}，交换位置`
-                        });
+                        snap(5, 'swap', [j, j + 1], `${arr[j + 1]} > ${arr[j]}，交换位置`);
                     }
                 }
-                sorted.add(arr.length - 1 - i);
-                steps.push({
-                    type: 'set',
-                    indices: [],
-                    values: arr.slice(),
-                    sorted: Array.from(sorted),
-                    codeLine: 8,
-                    description: `第 ${i + 1} 轮完成，arr[${arr.length - 1 - i}]=${arr[arr.length - 1 - i]} 已就位`
-                });
+                sorted.add(end);
+                snap(8, 'set', [], `第 ${i + 1} 轮完成，arr[${end}]=${arr[end]} 已就位`);
             }
-
-            // Mark all sorted
-            for (let i = 0; i < arr.length; i++) sorted.add(i);
-            steps.push({
-                type: 'set',
-                indices: [],
-                values: arr.slice(),
-                sorted: Array.from(sorted),
-                codeLine: 10,
-                description: '冒泡排序完成！时间复杂度 O(n²)'
-            });
-
-            return steps;
+            return finish(10, '冒泡排序完成！时间复杂度 O(n²)');
         },
 
-        /**
-         * Generate selection sort animation steps
-         */
         selectionSort(data) {
-            const arr = data.slice();
-            const steps = [];
-            const sorted = new Set();
-
-            steps.push({
-                type: 'highlight',
-                indices: [],
-                values: arr.slice(),
-                codeLine: 1,
-                description: '开始选择排序：每次找到未排序部分的最小值放到正确位置'
-            });
-
+            const { arr, sorted, snap, finish } = sortTrace(data);
+            snap(1, 'highlight', [], '开始选择排序：每次找到未排序部分的最小值放到正确位置');
             for (let i = 0; i < arr.length - 1; i++) {
                 let minIdx = i;
-
-                steps.push({
-                    type: 'compare',
-                    indices: [i],
-                    values: arr.slice(),
-                    codeLine: 3,
-                    description: `从位置 ${i} 开始寻找最小值，当前最小: arr[${i}]=${arr[i]}`
-                });
-
+                snap(3, 'highlight', [i], `从位置 ${i} 开始寻找最小值，当前最小: arr[${i}]=${arr[i]}`);
                 for (let j = i + 1; j < arr.length; j++) {
-                    steps.push({
-                        type: 'compare',
-                        indices: [minIdx, j],
-                        values: arr.slice(),
-                        codeLine: 5,
-                        description: `比较最小值 arr[${minIdx}]=${arr[minIdx]} 和 arr[${j}]=${arr[j]}`
-                    });
-
+                    snap(5, 'compare', [minIdx, j], `比较最小值 arr[${minIdx}]=${arr[minIdx]} 和 arr[${j}]=${arr[j]}`);
                     if (arr[j] < arr[minIdx]) {
                         minIdx = j;
-                        steps.push({
-                            type: 'highlight',
-                            indices: [minIdx],
-                            values: arr.slice(),
-                            codeLine: 6,
-                            description: `发现更小的值 arr[${minIdx}]=${arr[minIdx]}，更新最小值索引`
-                        });
+                        snap(6, 'highlight', [minIdx], `发现更小的值 arr[${minIdx}]=${arr[minIdx]}，更新最小值索引`);
                     }
                 }
-
                 if (minIdx !== i) {
                     [arr[i], arr[minIdx]] = [arr[minIdx], arr[i]];
-                    steps.push({
-                        type: 'swap',
-                        indices: [i, minIdx],
-                        values: arr.slice(),
-                        codeLine: 10,
-                        description: `将最小值 ${arr[i]} 交换到位置 ${i}`
-                    });
+                    snap(10, 'swap', [i, minIdx], `将最小值 ${arr[i]} 交换到位置 ${i}`);
                 }
-
                 sorted.add(i);
-                steps.push({
-                    type: 'set',
-                    indices: [],
-                    values: arr.slice(),
-                    sorted: Array.from(sorted),
-                    codeLine: 11,
-                    description: `位置 ${i} 已排序完成，值为 ${arr[i]}`
-                });
+                snap(11, 'set', [], `位置 ${i} 已排序完成，值为 ${arr[i]}`);
             }
-
-            for (let i = 0; i < arr.length; i++) sorted.add(i);
-            steps.push({
-                type: 'set',
-                indices: [],
-                values: arr.slice(),
-                sorted: Array.from(sorted),
-                codeLine: 12,
-                description: '选择排序完成！时间复杂度 O(n²)'
-            });
-
-            return steps;
+            return finish(12, '选择排序完成！时间复杂度 O(n²)');
         },
 
-        /**
-         * Generate insertion sort animation steps
-         */
         insertionSort(data) {
-            const arr = data.slice();
-            const steps = [];
-            const sorted = new Set([0]);
-
-            steps.push({
-                type: 'highlight',
-                indices: [0],
-                values: arr.slice(),
-                codeLine: 1,
-                description: '开始插入排序：逐个将元素插入已排序部分的正确位置'
-            });
-
+            const { arr, sorted, snap, finish } = sortTrace(data);
+            if (arr.length) sorted.add(0);
+            snap(1, 'highlight', [], '开始插入排序：逐个将元素插入已排序部分的正确位置');
             for (let i = 1; i < arr.length; i++) {
                 const key = arr[i];
+                const label = `暂存 key = ${key}`;
                 let j = i - 1;
-
-                steps.push({
-                    type: 'compare',
-                    indices: [i],
-                    values: arr.slice(),
-                    codeLine: 3,
-                    description: `取出 arr[${i}]=${key}，准备插入已排序部分`
-                });
-
-                while (j >= 0 && arr[j] > key) {
-                    steps.push({
-                        type: 'compare',
-                        indices: [j, j + 1],
-                        values: arr.slice(),
-                        codeLine: 5,
-                        description: `比较 arr[${j}]=${arr[j]} > ${key}，向右移动`
-                    });
-
+                snap(3, 'highlight', [i], `取出 arr[${i}]=${key}，准备插入已排序部分`, label);
+                while (j >= 0) {
+                    const move = arr[j] > key;
+                    snap(5, 'compare', [j], `比较 arr[${j}]=${arr[j]} ${move ? '>' : '≤'} ${key}，${move ? '向右移动' : '停止移动'}`, label);
+                    if (!move) break;
                     arr[j + 1] = arr[j];
-                    steps.push({
-                        type: 'set',
-                        indices: [j + 1],
-                        values: arr.slice(),
-                        sorted: Array.from(sorted),
-                        codeLine: 6,
-                        description: `将 arr[${j}]=${arr[j]} 移动到位置 ${j + 1}`
-                    });
+                    snap(6, 'set', [j + 1], `将 arr[${j}]=${arr[j]} 移动到位置 ${j + 1}`, label);
                     j--;
                 }
-
                 arr[j + 1] = key;
                 sorted.add(i);
-                steps.push({
-                    type: 'set',
-                    indices: [j + 1],
-                    values: arr.slice(),
-                    sorted: Array.from(sorted),
-                    codeLine: 9,
-                    description: `将 ${key} 插入到位置 ${j + 1}`
-                });
+                snap(9, 'set', [j + 1], `将 ${key} 插入到位置 ${j + 1}`);
             }
-
-            for (let i = 0; i < arr.length; i++) sorted.add(i);
-            steps.push({
-                type: 'set',
-                indices: [],
-                values: arr.slice(),
-                sorted: Array.from(sorted),
-                codeLine: 11,
-                description: '插入排序完成！时间复杂度 O(n²)，最好情况 O(n)'
-            });
-
-            return steps;
+            return finish(11, '插入排序完成！时间复杂度 O(n²)，最好情况 O(n)');
         },
 
-        /**
-         * Generate merge sort animation steps
-         */
         mergeSort(data) {
-            const arr = data.slice();
-            const steps = [];
-            const sorted = new Set();
-
-            steps.push({
-                type: 'highlight',
-                indices: [],
-                values: arr.slice(),
-                codeLine: 1,
-                description: '开始归并排序：分治法，递归地拆分数组再合并'
-            });
+            const { arr, snap, finish } = sortTrace(data);
+            snap(1, 'highlight', [], '开始归并排序：分治法，递归地拆分数组再合并');
 
             function merge(start, mid, end) {
                 const left = arr.slice(start, mid + 1);
                 const right = arr.slice(mid + 1, end + 1);
                 let i = 0, j = 0, k = start;
+                snap(9, 'highlight', Array.from({ length: end - start + 1 }, (_, idx) => start + idx),
+                    `合并子数组 [${start}..${end}]，复制左半 [${start}..${mid}] 和右半 [${mid + 1}..${end}]`);
 
-                steps.push({
-                    type: 'highlight',
-                    indices: Array.from({ length: end - start + 1 }, (_, idx) => start + idx),
-                    values: arr.slice(),
-                    codeLine: 9,
-                    description: `合并子数组 [${start}..${end}]，左半 [${start}..${mid}]，右半 [${mid + 1}..${end}]`
-                });
-
-                while (i < left.length && j < right.length) {
-                    steps.push({
-                        type: 'compare',
-                        indices: [start + i, mid + 1 + j],
-                        values: arr.slice(),
-                        codeLine: 12,
-                        description: `比较左[${i}]=${left[i]} 和 右[${j}]=${right[j]}`
-                    });
-
-                    if (left[i] <= right[j]) {
-                        arr[k] = left[i];
-                        steps.push({
-                            type: 'set',
-                            indices: [k],
-                            values: arr.slice(),
-                            sorted: [],
-                            codeLine: 13,
-                            description: `将左[${i}]=${left[i]} 放入位置 ${k}`
-                        });
-                        i++;
-                    } else {
-                        arr[k] = right[j];
-                        steps.push({
-                            type: 'set',
-                            indices: [k],
-                            values: arr.slice(),
-                            sorted: [],
-                            codeLine: 15,
-                            description: `将右[${j}]=${right[j]} 放入位置 ${k}`
-                        });
-                        j++;
-                    }
+                function write(line, name, source, idx) {
+                    arr[k] = source[idx];
+                    snap(line, 'set', [k], `将${name}[${idx}]=${arr[k]} 放入位置 ${k}`);
                     k++;
                 }
-
-                while (i < left.length) {
-                    arr[k] = left[i];
-                    steps.push({
-                        type: 'set',
-                        indices: [k],
-                        values: arr.slice(),
-                        sorted: [],
-                        codeLine: 17,
-                        description: `将剩余左[${i}]=${left[i]} 放入位置 ${k}`
-                    });
-                    i++; k++;
+                while (i < left.length && j < right.length) {
+                    // 写过右段元素后，原左槽已被覆盖，只在顶部显示临时数组中的真实操作数。
+                    const indices = j === 0 ? [start + i, mid + 1] : [mid + 1 + j];
+                    snap(12, 'compare', indices, `比较左[${i}]=${left[i]} 和 右[${j}]=${right[j]}`,
+                        `L[${i}] = ${left[i]}    R[${j}] = ${right[j]}`);
+                    if (left[i] <= right[j]) write(13, '左', left, i++);
+                    else write(15, '右', right, j++);
                 }
-
-                while (j < right.length) {
-                    arr[k] = right[j];
-                    steps.push({
-                        type: 'set',
-                        indices: [k],
-                        values: arr.slice(),
-                        sorted: [],
-                        codeLine: 18,
-                        description: `将剩余右[${j}]=${right[j]} 放入位置 ${k}`
-                    });
-                    j++; k++;
-                }
+                while (i < left.length) write(17, '剩余左', left, i++);
+                while (j < right.length) write(18, '剩余右', right, j++);
             }
 
             function mergeSortHelper(start, end) {
@@ -462,250 +248,81 @@
                 mergeSortHelper(mid + 1, end);
                 merge(start, mid, end);
             }
-
             mergeSortHelper(0, arr.length - 1);
-
-            for (let i = 0; i < arr.length; i++) sorted.add(i);
-            steps.push({
-                type: 'set',
-                indices: [],
-                values: arr.slice(),
-                sorted: Array.from(sorted),
-                codeLine: 7,
-                description: '归并排序完成！时间复杂度 O(n log n)'
-            });
-
-            return steps;
+            return finish(7, '归并排序完成！时间复杂度 O(n log n)');
         },
 
-        /**
-         * Generate quick sort animation steps
-         */
         quickSort(data) {
-            const arr = data.slice();
-            const steps = [];
-            const sorted = new Set();
-
-            steps.push({
-                type: 'highlight',
-                indices: [],
-                values: arr.slice(),
-                codeLine: 1,
-                description: '开始快速排序：选择基准元素，将小于基准的放左边，大于的放右边'
-            });
+            const { arr, sorted, snap, finish } = sortTrace(data);
+            snap(1, 'highlight', [], '开始快速排序：选择末元素为基准，将小于基准的放左边，其余放右边');
 
             function partition(low, high) {
                 const pivot = arr[high];
-                steps.push({
-                    type: 'highlight',
-                    indices: [high],
-                    values: arr.slice(),
-                    codeLine: 8,
-                    description: `选择基准元素 pivot = arr[${high}] = ${pivot}`
-                });
-
+                snap(8, 'highlight', [high], `选择基准元素 pivot = arr[${high}] = ${pivot}`);
                 let i = low - 1;
-
                 for (let j = low; j < high; j++) {
-                    steps.push({
-                        type: 'compare',
-                        indices: [j, high],
-                        values: arr.slice(),
-                        codeLine: 11,
-                        description: `比较 arr[${j}]=${arr[j]} 和 pivot=${pivot}`
-                    });
-
+                    snap(11, 'compare', [j, high], `比较 arr[${j}]=${arr[j]} 和 pivot=${pivot}`);
                     if (arr[j] < pivot) {
                         i++;
                         if (i !== j) {
-                            const moved = arr[j];   // 交换前取出——它才是 < pivot 的那个值
                             [arr[i], arr[j]] = [arr[j], arr[i]];
-                            steps.push({
-                                type: 'swap',
-                                indices: [i, j],
-                                values: arr.slice(),
-                                codeLine: 13,
-                                description: `${moved} < pivot ${pivot}，把它交换到左侧位置 ${i}`
-                            });
+                            snap(13, 'swap', [i, j], `${arr[i]} < pivot ${pivot}，把它交换到左侧位置 ${i}`);
                         }
                     }
                 }
-
                 [arr[i + 1], arr[high]] = [arr[high], arr[i + 1]];
-                steps.push({
-                    type: 'swap',
-                    indices: [i + 1, high],
-                    values: arr.slice(),
-                    codeLine: 16,
-                    description: `将基准元素放到位置 ${i + 1}`
-                });
-
                 sorted.add(i + 1);
+                snap(16, 'swap', [i + 1, high], `将基准元素放到位置 ${i + 1}`);
                 return i + 1;
             }
 
             function quickSortHelper(low, high) {
-                if (low >= high) {
-                    if (low === high) {
-                        sorted.add(low);
-                    }
-                    return;
-                }
+                if (low === high) sorted.add(low);
+                if (low >= high) return;
                 const pi = partition(low, high);
                 quickSortHelper(low, pi - 1);
                 quickSortHelper(pi + 1, high);
             }
-
             quickSortHelper(0, arr.length - 1);
-
-            for (let i = 0; i < arr.length; i++) sorted.add(i);
-            steps.push({
-                type: 'set',
-                indices: [],
-                values: arr.slice(),
-                sorted: Array.from(sorted),
-                codeLine: 6,
-                description: '快速排序完成！平均时间复杂度 O(n log n)，最坏 O(n²)'
-            });
-
-            return steps;
+            return finish(6, '快速排序完成！平均时间复杂度 O(n log n)，最坏 O(n²)');
         },
 
-        /**
-         * Generate heap sort animation steps
-         */
         heapSort(data) {
-            const arr = data.slice();
-            const steps = [];
-            const sorted = new Set();
-
-            steps.push({
-                type: 'highlight',
-                indices: [],
-                values: arr.slice(),
-                codeLine: 1,
-                description: '开始堆排序：先构建最大堆，再逐个取出堆顶元素'
-            });
+            const { arr, sorted, snap, finish } = sortTrace(data);
+            snap(1, 'highlight', [], '开始堆排序：先构建最大堆，再逐个取出堆顶元素');
 
             function heapify(n, i) {
                 let largest = i;
-                const left = 2 * i + 1;
-                const right = 2 * i + 2;
-
+                const left = 2 * i + 1, right = left + 1;
                 if (left < n) {
-                    steps.push({
-                        type: 'compare',
-                        indices: [left, largest],
-                        values: arr.slice(),
-                        codeLine: 12,
-                        description: `比较左子节点 arr[${left}]=${arr[left]} 和当前最大 arr[${largest}]=${arr[largest]}`
-                    });
+                    snap(12, 'compare', [left, largest], `比较左子节点 arr[${left}]=${arr[left]} 和当前最大 arr[${largest}]=${arr[largest]}`);
                     if (arr[left] > arr[largest]) largest = left;
                 }
-
                 if (right < n) {
-                    steps.push({
-                        type: 'compare',
-                        indices: [right, largest],
-                        values: arr.slice(),
-                        codeLine: 14,
-                        description: `比较右子节点 arr[${right}]=${arr[right]} 和当前最大 arr[${largest}]=${arr[largest]}`
-                    });
+                    snap(14, 'compare', [right, largest], `比较右子节点 arr[${right}]=${arr[right]} 和当前最大 arr[${largest}]=${arr[largest]}`);
                     if (arr[right] > arr[largest]) largest = right;
                 }
-
                 if (largest !== i) {
                     [arr[i], arr[largest]] = [arr[largest], arr[i]];
-                    steps.push({
-                        type: 'swap',
-                        indices: [i, largest],
-                        values: arr.slice(),
-                        codeLine: 17,
-                        description: `交换 arr[${i}] 和 arr[${largest}]，维护堆性质`
-                    });
+                    snap(17, 'swap', [i, largest], `交换 arr[${i}] 和 arr[${largest}]，维护堆性质`);
                     heapify(n, largest);
                 }
             }
 
-            // Build max heap
             const n = arr.length;
             for (let i = Math.floor(n / 2) - 1; i >= 0; i--) {
-                steps.push({
-                    type: 'highlight',
-                    indices: [i],
-                    values: arr.slice(),
-                    codeLine: 3,
-                    description: `构建最大堆：对节点 ${i} 进行堆化`
-                });
+                snap(3, 'highlight', [i], `构建最大堆：对节点 ${i} 进行堆化`);
                 heapify(n, i);
             }
-
-            steps.push({
-                type: 'highlight',
-                indices: [],
-                values: arr.slice(),
-                codeLine: 4,
-                description: '最大堆构建完成，开始排序'
-            });
-
-            // Extract elements one by one
+            snap(4, 'highlight', [], '最大堆构建完成，开始排序');
             for (let i = n - 1; i > 0; i--) {
                 [arr[0], arr[i]] = [arr[i], arr[0]];
-                steps.push({
-                    type: 'swap',
-                    indices: [0, i],
-                    values: arr.slice(),
-                    codeLine: 5,
-                    description: `将堆顶 ${arr[i]} 与末尾 ${arr[0]} 交换`
-                });
-
+                snap(5, 'swap', [0, i], `将堆顶 ${arr[i]} 与末尾 ${arr[0]} 交换`);
                 sorted.add(i);
-                steps.push({
-                    type: 'set',
-                    indices: [],
-                    values: arr.slice(),
-                    sorted: Array.from(sorted),
-                    codeLine: 7,
-                    description: `arr[${i}]=${arr[i]} 已排序就位`
-                });
-
+                snap(6, 'highlight', [0], `arr[${i}]=${arr[i]} 已排序就位，对剩余 ${i} 个元素从堆顶向下调整`);
                 heapify(i, 0);
             }
-
-            sorted.add(0);
-            for (let i = 0; i < arr.length; i++) sorted.add(i);
-            steps.push({
-                type: 'set',
-                indices: [],
-                values: arr.slice(),
-                sorted: Array.from(sorted),
-                codeLine: 8,
-                description: '堆排序完成！时间复杂度 O(n log n)'
-            });
-
-            return steps;
-        },
-
-        /**
-         * Get color map for current step state
-         */
-        getColorMap(step, dataLength) {
-            const map = {};
-            const sorted = new Set(step.sorted || []);
-            const comparing = new Set(step.indices || []);
-
-            for (let i = 0; i < dataLength; i++) {
-                if (step.type === 'swap' && (step.indices || []).includes(i)) {
-                    map[i] = COLORS.swapping;
-                } else if (step.type === 'compare' && (step.indices || []).includes(i)) {
-                    map[i] = COLORS.comparing;
-                } else if (sorted.has(i)) {
-                    map[i] = COLORS.sorted;
-                } else {
-                    map[i] = COLORS.default;
-                }
-            }
-            return map;
+            return finish(8, '堆排序完成！时间复杂度 O(n log n)');
         }
     };
 

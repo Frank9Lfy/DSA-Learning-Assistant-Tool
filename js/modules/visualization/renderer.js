@@ -31,16 +31,6 @@
             }
             this.ctx = this.canvas.getContext('2d');
             this.resize();
-            this._bindResize();
-        }
-
-        /**
-         * Bind window resize listener for responsive canvas
-         * @private
-         */
-        _bindResize() {
-            this._resizeHandler = () => this.resize();
-            window.addEventListener('resize', this._resizeHandler);
         }
 
         /**
@@ -56,8 +46,6 @@
 
             this.canvas.width = this.width * this.dpr;
             this.canvas.height = this.height * this.dpr;
-            this.canvas.style.width = this.width + 'px';
-            this.canvas.style.height = this.height + 'px';
 
             this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         }
@@ -90,7 +78,7 @@
                 ctx.font = `600 ${fontSize}px "Segoe UI", Arial, sans-serif`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(String(text), x + w / 2, y + h / 2);
+                ctx.fillText(String(text), x + w / 2, y + h / 2, Math.max(1, w - 2));
             }
         }
 
@@ -115,7 +103,7 @@
                 ctx.font = `bold ${fontSize}px "Segoe UI", Arial, sans-serif`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(String(text), x, y);
+                ctx.fillText(String(text), x, y, r * 1.8);
             }
         }
 
@@ -206,7 +194,7 @@
                 ctx.font = `bold ${fontSize}px "Segoe UI", Arial, sans-serif`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(String(text), x + w / 2, y + h / 2);
+                ctx.fillText(String(text), x + w / 2, y + h / 2, Math.max(1, w - 2));
             }
         }
 
@@ -268,15 +256,6 @@
                 if (gap + barWidth > 16) {
                     this.drawText(i, x + barWidth / 2, padding.top + chartH + 16, '#888', 10);
                 }
-            }
-        }
-
-        /**
-         * Clean up event listeners
-         */
-        destroy() {
-            if (this._resizeHandler) {
-                window.removeEventListener('resize', this._resizeHandler);
             }
         }
     }

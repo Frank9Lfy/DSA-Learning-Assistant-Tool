@@ -49,7 +49,7 @@
         'kmp': {
             title: 'KMP（先求 next，再无回溯匹配）',
             lines: [
-                '// next[j]: P[0..j-1] 最长相等前后缀长度',
+                '// j > 0 时，next[j] 为 P[0..j-1] 最长相等真前后缀的长度',
                 'void getNext(char P[], int m, int next[]) {',
                 '  next[0] = -1;',
                 '  for (int j = 1; j < m; j++) {',
@@ -58,9 +58,9 @@
                 '      k = next[k];',
                 '    next[j] = k + 1;',
                 '  }',
-                '}',
-                '',
-                'int kmp(char T[], char P[], int next[]) {',
+                '} // next 构造完成',
+                'int kmp(char*T,int n,char*P,int m,int*next) {',
+                '  if (!n || !m) return -1;',
                 '  int i = 0, j = 0;',
                 '  while (i < n && j < m) {',
                 '    if (j == -1 || T[i] == P[j]) {',
@@ -85,193 +85,63 @@
          */
         linearSearch(data, target) {
             const steps = [];
-
-            steps.push({
-                type: 'search',
-                data: data.slice(),
-                highlights: {},
-                range: { low: 0, high: data.length - 1 },
-                eliminated: [],
-                codeLine: 1,
-                description: `开始线性搜索：在数组中查找目标值 ${target}`
+            const highlights = {};
+            const snap = (codeLine, description, index) => steps.push({
+                type: 'search', data: data.slice(), highlights: { ...highlights },
+                index, countCompare: codeLine === 3, codeLine, description
             });
 
+            snap(1, `开始线性搜索：在数组中查找目标值 ${target}`);
             for (let i = 0; i < data.length; i++) {
-                const highlights = {};
                 highlights[i] = COLORS.active;
-                // Mark previously checked as gray
-                for (let j = 0; j < i; j++) {
-                    highlights[j] = COLORS.eliminated;
-                }
-
-                steps.push({
-                    type: 'search',
-                    countCompare: 1,   // 参与顶部比较计数（type 保持 'search' 供渲染分发）
-                    data: data.slice(),
-                    highlights: highlights,
-                    range: { low: i, high: i },
-                    eliminated: Array.from({ length: i }, (_, idx) => idx),
-                    codeLine: 3,
-                    description: `检查位置 ${i}: arr[${i}]=${data[i]}${data[i] === target ? '' : ` ≠ ${target}`}`
-                });
-
+                snap(3, `检查位置 ${i}: arr[${i}]=${data[i]}${data[i] === target ? '' : ` ≠ ${target}`}`, i);
                 if (data[i] === target) {
                     highlights[i] = COLORS.found;
-                    steps.push({
-                        type: 'search',
-                        data: data.slice(),
-                        highlights: highlights,
-                        range: { low: i, high: i },
-                        eliminated: [],
-                        codeLine: 4,
-                        description: `✓ 找到目标！${target} 在位置 ${i}，共比较了 ${i + 1} 次`
-                    });
+                    snap(4, `✓ 找到目标！${target} 在位置 ${i}，共比较了 ${i + 1} 次`, i);
                     return steps;
                 }
+                highlights[i] = COLORS.eliminated;
             }
-
-            // Not found
-            const finalHighlights = {};
-            for (let i = 0; i < data.length; i++) {
-                finalHighlights[i] = COLORS.eliminated;
-            }
-            steps.push({
-                type: 'search',
-                data: data.slice(),
-                highlights: finalHighlights,
-                range: null,
-                eliminated: Array.from({ length: data.length }, (_, idx) => idx),
-                codeLine: 6,
-                description: `✗ 未找到目标值 ${target}，已遍历全部 ${data.length} 个元素`
-            });
-
+            snap(6, `✗ 未找到目标值 ${target}，已遍历全部 ${data.length} 个元素`);
             return steps;
         },
 
-        /**
-         * Generate binary search animation steps
-         * @param {Array} data - Sorted array of numbers
-         * @param {number} target - Value to search for
-         * @returns {Array} steps array
-         */
+        /** 折半查找。快照按当时的区间着色，收缩区间后再计算下一个 mid。 */
         binarySearch(data, target) {
             const steps = [];
-            let low = 0;
-            let high = data.length - 1;
-            const eliminated = [];
+            let low = 0, high = data.length - 1, comparisons = 0;
+            function snap(codeLine, description, mid) {
+                const highlights = {};
+                for (let i = 0; i < data.length; i++) {
+                    highlights[i] = i < low || i > high ? COLORS.eliminated : COLORS.range;
+                }
+                if (mid !== undefined) highlights[mid] = codeLine === 6 ? COLORS.found : COLORS.active;
+                steps.push({
+                    type: 'search', data: data.slice(), highlights, range: low <= high ? { low, high } : null,
+                    mid, countCompare: codeLine === 5, codeLine, description
+                });
+            }
 
-            steps.push({
-                type: 'search',
-                data: data.slice(),
-                highlights: {},
-                range: { low, high },
-                eliminated: [],
-                codeLine: 2,
-                description: `开始二分搜索：在有序数组中查找目标值 ${target}（数组长度 ${data.length}）`
-            });
-
-            let comparisons = 0;
-
+            snap(2, `开始二分搜索：在有序数组中查找目标值 ${target}（数组长度 ${data.length}）`);
             while (low <= high) {
                 const mid = Math.floor((low + high) / 2);
-
-                // Show current range
-                const rangeHighlights = {};
-                for (let i = low; i <= high; i++) {
-                    rangeHighlights[i] = COLORS.range;
-                }
-                rangeHighlights[mid] = COLORS.active;
-
-                steps.push({
-                    type: 'search',
-                    countCompare: 1,   // 参与顶部比较计数（type 保持 'search' 供渲染分发）
-                    data: data.slice(),
-                    highlights: { ...rangeHighlights },
-                    range: { low, high },
-                    eliminated: eliminated.slice(),
-                    codeLine: 4,
-                    description: `搜索范围 [${low}..${high}]，中间位置 mid=${mid}，arr[${mid}]=${data[mid]}`
-                });
-
                 comparisons++;
-
+                snap(5, `搜索范围 [${low}..${high}]，比较 arr[mid=${mid}]=${data[mid]} 与目标值 ${target}`, mid);
                 if (data[mid] === target) {
-                    const foundHighlights = {};
-                    for (const e of eliminated) foundHighlights[e] = COLORS.eliminated;
-                    foundHighlights[mid] = COLORS.found;
-
-                    steps.push({
-                        type: 'search',
-                        data: data.slice(),
-                        highlights: foundHighlights,
-                        range: { low: mid, high: mid },
-                        eliminated: eliminated.slice(),
-                        codeLine: 6,
-                        description: `✓ 找到目标！arr[${mid}]=${target}，共比较了 ${comparisons} 次`
-                    });
+                    snap(6, `✓ 找到目标！arr[${mid}]=${target}，共比较了 ${comparisons} 次`, mid);
                     return steps;
-                } else if (data[mid] < target) {
-                    // Eliminate left half
-                    const elimHighlights = {};
-                    for (const e of eliminated) elimHighlights[e] = COLORS.eliminated;
-                    for (let i = low; i <= mid; i++) {
-                        elimHighlights[i] = COLORS.eliminated;
-                        eliminated.push(i);
-                    }
-                    for (let i = mid + 1; i <= high; i++) {
-                        elimHighlights[i] = COLORS.range;
-                    }
-
-                    steps.push({
-                        type: 'search',
-                        data: data.slice(),
-                        highlights: elimHighlights,
-                        range: { low: mid + 1, high },
-                        eliminated: eliminated.slice(),
-                        codeLine: 8,
-                        description: `${data[mid]} < ${target}，目标在右半部分，排除 [${low}..${mid}]`
-                    });
+                }
+                if (data[mid] < target) {
+                    const from = low;
                     low = mid + 1;
+                    snap(8, `${data[mid]} < ${target}，目标在右半部分（若存在），排除 [${from}..${mid}]`);
                 } else {
-                    // Eliminate right half
-                    const elimHighlights = {};
-                    for (const e of eliminated) elimHighlights[e] = COLORS.eliminated;
-                    for (let i = mid; i <= high; i++) {
-                        elimHighlights[i] = COLORS.eliminated;
-                        eliminated.push(i);
-                    }
-                    for (let i = low; i < mid; i++) {
-                        elimHighlights[i] = COLORS.range;
-                    }
-
-                    steps.push({
-                        type: 'search',
-                        data: data.slice(),
-                        highlights: elimHighlights,
-                        range: { low, high: mid - 1 },
-                        eliminated: eliminated.slice(),
-                        codeLine: 10,
-                        description: `${data[mid]} > ${target}，目标在左半部分，排除 [${mid}..${high}]`
-                    });
+                    const to = high;
                     high = mid - 1;
+                    snap(10, `${data[mid]} > ${target}，目标在左半部分（若存在），排除 [${mid}..${to}]`);
                 }
             }
-
-            // Not found
-            const finalHighlights = {};
-            for (let i = 0; i < data.length; i++) {
-                finalHighlights[i] = COLORS.eliminated;
-            }
-            steps.push({
-                type: 'search',
-                data: data.slice(),
-                highlights: finalHighlights,
-                range: null,
-                eliminated: Array.from({ length: data.length }, (_, idx) => idx),
-                codeLine: 12,
-                description: `✗ 未找到目标值 ${target}，共比较了 ${comparisons} 次，搜索范围为空`
-            });
-
+            snap(12, `✗ 未找到目标值 ${target}，共比较了 ${comparisons} 次，搜索范围为空`);
             return steps;
         },
 
@@ -333,21 +203,21 @@
                 renderer.drawText(i, x + barWidth / 2, padding.top + chartH + 14, '#888', 9);
             }
 
-            // Draw "low", "mid", "high" pointers if range exists
-            if (range && range.low <= range.high) {
-                const mid = Math.floor((range.low + range.high) / 2);
-                const pointerY = padding.top + chartH + 32;
-
-                const drawPointer = (idx, label, color) => {
-                    const px = padding.left + gap + idx * (barWidth + gap) + barWidth / 2;
-                    renderer.drawText(`▲ ${label}`, px, pointerY, color, 11);
-                };
-
-                drawPointer(range.low, 'low', '#e74c3c');
-                if (mid !== range.low && mid !== range.high) {
-                    drawPointer(mid, 'mid', '#f5a623');
+            // 顺序查找只有 i；折半查找的相同下标合并标注。
+            const drawPointer = (idx, label, color) => {
+                const px = padding.left + gap + idx * (barWidth + gap) + barWidth / 2;
+                renderer.drawText(`▲ ${label}`, px, padding.top + chartH + 32, color, 11);
+            };
+            if (step.index !== undefined) drawPointer(step.index, 'i', COLORS.active);
+            if (range) {
+                const { low, high } = range;
+                const mid = step.mid;
+                const pointers = new Map([[low, ['low']]]);
+                if (mid !== undefined) pointers.set(mid, [...(pointers.get(mid) || []), 'mid']);
+                pointers.set(high, [...(pointers.get(high) || []), 'high']);
+                for (const [idx, labels] of pointers) {
+                    drawPointer(idx, labels.join('/'), idx === mid ? COLORS.active : COLORS.notFound);
                 }
-                drawPointer(range.high, 'high', '#e74c3c');
             }
         },
 
@@ -370,179 +240,78 @@
             const m = P.length;
             const steps = [];
 
-            const mk = (extra) => Object.assign({
-                type_list: 'kmp',
-                phase: 'match',
-                T: T,
-                P: P,
-                next: [],
-                nextComputed: 0,
-                i: 0,
-                j: 0,
-                k: null,
-                compare: null,
-                result: '',
-                align: 0,
-                prevAlign: null,
-                description: ''
-            }, extra);
-
-            if (n === 0 || m === 0) {
-                steps.push(mk({ result: 'fail', description: '输入为空串，无法进行模式匹配' }));
+            const next = new Array(m).fill(0);
+            const snap = (codeLine, description, extra) => steps.push({
+                type_list: 'kmp', T, P, next: next.slice(), nextComputed: m,
+                phase: 'match', codeLine, description, ...extra
+            });
+            if (!n || !m) {
+                snap(12, '输入为空串，无法进行模式匹配', { result: 'fail' });
                 return steps;
             }
 
-            /* ---------- 阶段一：递推计算 next 特征向量 ---------- */
-            const next = new Array(m).fill(0);
+            // 构造 next 时区分读取旧项、字符比较、写入新项。
+            const build = (codeLine, description, j, k, extra) => snap(codeLine, description, {
+                phase: 'build-next', nextComputed: j, j, k, ...extra
+            });
             next[0] = -1;
-            steps.push(mk({
-                phase: 'build-next',
-                next: next.slice(),
-                nextComputed: 1,
-                codeLine: 3,
-                description: '第一步：计算 next 特征向量。按课件定义 next[0] = -1（j=0 时前面没有前缀可复用）'
-            }));
-
+            build(3, '第一步：计算 next 特征向量。按课件定义 next[0] = -1（j=0 时前面没有前缀可复用）',
+                0, null, { nextComputed: 1, result: 'compute-done' });
             for (let j = 1; j < m; j++) {
                 let k = next[j - 1];
-                steps.push(mk({
-                    phase: 'build-next',
-                    next: next.slice(),
-                    nextComputed: j,
-                    j: j,
-                    k: k,
-                    compare: k >= 0 ? { p: k, pj: j - 1 } : null,
-                    codeLine: 5,
-                    description: `求 next[${j}]：令 k = next[${j - 1}] = ${k}` +
-                        (k >= 0 ? `，比较 P[${k}]='${P[k]}' 与 P[${j - 1}]='${P[j - 1]}'` : '（k = -1，无前缀可复用）')
-                }));
-                while (k !== -1 && P[k] !== P[j - 1]) {
+                build(5, `求 next[${j}]：令 k = next[${j - 1}] = ${k}`, j, k, { readNext: j - 1 });
+                while (k !== -1) {
+                    build(6, `比较 P[${k}]='${P[k]}' 与 P[${j - 1}]='${P[j - 1]}'`, j, k,
+                        { compare: { p: k, pj: j - 1 } });
+                    if (P[k] === P[j - 1]) break;
+                    const old = k;
                     k = next[k];
-                    steps.push(mk({
-                        phase: 'build-next',
-                        next: next.slice(),
-                        nextComputed: j,
-                        j: j,
-                        k: k,
-                        compare: k >= 0 ? { p: k, pj: j - 1 } : null,
-                        codeLine: 7,
-                        description: `两者不等，利用已求出的 next 回退：k = next[旧k] = ${k}` +
-                            (k >= 0 ? `，继续比较 P[${k}]='${P[k]}' 与 P[${j - 1}]='${P[j - 1]}'` : '，k = -1（已退到头）')
-                    }));
+                    build(7, `两者不等，利用已求出的 next 回退：k = next[${old}] = ${k}`, j, k, { readNext: old });
                 }
                 next[j] = k + 1;
-                steps.push(mk({
-                    phase: 'build-next',
-                    next: next.slice(),
-                    nextComputed: j + 1,
-                    j: j,
-                    k: k,
-                    compare: k >= 0 ? { p: k, pj: j - 1 } : null,
-                    result: 'compute-done',
-                    codeLine: 8,
-                    description: (k >= 0 ? `P[${k}] = P[${j - 1}] = '${P[k]}'，前缀可复用，` : 'k = -1，从零开始，') +
-                        `→ next[${j}] = k + 1 = ${next[j]}`
-                }));
+                build(8, (k >= 0 ? `P[${k}] = P[${j - 1}] = '${P[k]}'，前缀可复用，` : 'k = -1，从零开始，') +
+                    `→ next[${j}] = k + 1 = ${next[j]}`, j, k, {
+                    nextComputed: j + 1, result: 'compute-done', compare: k < 0 ? null : { p: k, pj: j - 1 }
+                });
             }
+            build(10, `next 特征向量计算完成：[${next.join(', ')}]，失配时用它移动模式串，主串指针不回溯`, m, null);
 
-            steps.push(mk({
-                phase: 'build-next',
-                next: next.slice(),
-                nextComputed: m,
-                result: 'compute-done',
-                codeLine: 10,
-                description: `next 特征向量计算完成：[${next.join(', ')}]——匹配失配时由它决定模式串右移位置，主串指针不回溯`
-            }));
-
-            /* ---------- 阶段二：KMP 匹配（课件 fastFind） ---------- */
-            let i = 0;
-            let j = 0;
-            let comparisons = 0;
-
+            // 比较帧保留旧指针，执行帧只显示更新后的 i、j 与对齐位置。
+            let i = 0, j = 0, comparisons = 0;
+            const match = (codeLine, description, result, extra) => snap(codeLine, description, {
+                i, j, align: i - j, result, ...extra
+            });
+            match(13, '开始匹配，主串和模式串指针均从 0 开始');
             while (i < n && j < m) {
                 if (j === -1) {
-                    steps.push(mk({
-                        phase: 'match',
-                        next: next.slice(),
-                        nextComputed: m,
-                        i: i,
-                        j: -1,
-                        align: i + 1,
-                        result: 'reset',
-                        codeLine: 15,
-                        description: `j = -1（P[0] 已滑过 T[${i}]，无可复用前缀）：主串指针 i 进 1，模式串回到 P[0]，继续比较 T[${i + 1}] 与 P[0]`
-                    }));
                     i++;
                     j++;
+                    match(16, `j = -1，无可复用前缀，i 前进到 ${i}，j 回到 0`, 'reset');
                     continue;
                 }
 
+                const equal = T[i] === P[j];
                 comparisons++;
-                if (T[i] === P[j]) {
-                    steps.push(mk({
-                        phase: 'match',
-                        next: next.slice(),
-                        nextComputed: m,
-                        i: i,
-                        j: j,
-                        align: i - j,
-                        compare: { t: i, p: j },
-                        result: 'match',
-                        type: 'compare',
-                        codeLine: 16,
-                        description: `T[${i}]='${T[i]}' = P[${j}]='${P[j]}' ✓ 匹配，两指针同时右移（已连续匹配 ${j + 1} 个字符）`
-                    }));
+                match(15, `T[${i}]='${T[i]}' ${equal ? '=' : '≠'} P[${j}]='${P[j]}'`,
+                    equal ? 'equal' : 'mismatch', { countCompare: true, compare: { t: i, p: j } });
+                if (equal) {
                     i++;
                     j++;
+                    match(16, `✓ 匹配，两指针同时右移（已连续匹配 ${j} 个字符）`, 'match');
                 } else {
-                    const nj = next[j];
-                    steps.push(mk({
-                        phase: 'match',
-                        next: next.slice(),
-                        nextComputed: m,
-                        i: i,
-                        j: j,
-                        align: i - nj,
-                        prevAlign: i - j,
-                        compare: { t: i, p: j },
-                        result: 'shift',
-                        type: 'compare',
-                        codeLine: 18,
-                        description: `T[${i}]='${T[i]}' ≠ P[${j}]='${P[j]}' ✗ 失配 → 查 next[${j}] = ${nj}，模式串右移` +
-                            (nj >= 0
-                                ? `，改用 P[${nj}] 与 T[${i}] 继续比较（主串指针不回溯）`
-                                : '，P[0] 将对齐 T[' + (i + 1) + ']（主串指针将进 1）')
-                    }));
-                    j = nj;
+                    const old = j;
+                    j = next[j];
+                    match(18, `失配 → 查 next[${old}] = ${j}，模式串右移` +
+                        (j >= 0 ? `，改用 P[${j}] 与 T[${i}] 继续比较（主串指针不回溯）` : '，下一步主串指针前进一位'),
+                        'shift', { prevAlign: i - old, readNext: old });
                 }
             }
 
-            if (j >= m) {
-                steps.push(mk({
-                    phase: 'match',
-                    next: next.slice(),
-                    nextComputed: m,
-                    i: i,
-                    j: j,
-                    align: i - m,
-                    result: 'found',
-                    codeLine: 21,
-                    description: `✓ 匹配成功！模式串 "${P}" 出现在主串下标 ${i - m} 处（T[${i - m}..${i - 1}]），共比较 ${comparisons} 次。目标串指针无回溯，时间复杂度 O(lengthT)`
-                }));
+            if (j === m) {
+                match(21, `✓ 匹配成功！模式串 "${P}" 出现在主串下标 ${i - m} 处（T[${i - m}..${i - 1}]），共比较 ${comparisons} 次。主串指针无回溯，匹配阶段时间复杂度 O(n)`, 'found');
             } else {
-                steps.push(mk({
-                    phase: 'match',
-                    next: next.slice(),
-                    nextComputed: m,
-                    i: i,
-                    j: j,
-                    align: Math.max(0, i - Math.max(j, 0)),
-                    result: 'fail',
-                    codeLine: 21,
-                    description: `✗ 匹配失败：主串中不存在模式串 "${P}"，共比较 ${comparisons} 次`
-                }));
+                match(21, `✗ 匹配失败：主串中不存在模式串 "${P}"，共比较 ${comparisons} 次`, 'fail');
             }
-
             return steps;
         },
 
@@ -553,31 +322,22 @@
          */
         renderKmp(renderer, step) {
             if (!renderer || !step) return;
-            const T = step.T || '';
-            const P = step.P || '';
+            const { T, P, next, nextComputed, compare, result, phase, align = 0, prevAlign, i, j } = step;
             const n = T.length;
             const m = P.length;
-            if (!n || !m) return;
-
-            const next = step.next || [];
-            const nextComputed = step.nextComputed === undefined ? next.length : step.nextComputed;
-            const compare = step.compare || null;
-            const result = step.result || '';
-            const phase = step.phase || 'match';
-            const align = Math.max(0, step.align === undefined ? 0 : step.align);
-            const prevAlign = (step.prevAlign === undefined || step.prevAlign === null) ? null : Math.max(0, step.prevAlign);
-            const i = step.i === undefined ? 0 : step.i;
-            const j = step.j === undefined ? 0 : step.j;
+            if (!n || !m) {
+                renderer.drawText(step.description, renderer.width / 2, renderer.height / 2, COLORS.notFound, 14);
+                return;
+            }
 
             // 布局：列数需容纳主串 + 模式串右移的最大越出量
             const padL = 64;
             const availW = Math.max(renderer.width - padL - 14, 120);
-            const cols = Math.max(n + m - 1, 1);
-            let cellW = Math.floor(availW / cols);
-            cellW = Math.max(14, Math.min(34, cellW));
+            const cols = n + m;
+            const cellW = Math.min(34, availW / cols);
             const cellH = Math.min(34, Math.max(20, cellW));
             const totalW = cols * cellW;
-            const x0 = Math.max(padL, (renderer.width - totalW) / 2);
+            const x0 = padL + (availW - totalW) / 2;
             const labelX = Math.max(30, x0 - 34);
 
             const yMain = 60;
@@ -594,8 +354,7 @@
                 if (phase === 'match') {
                     const isMatched = align <= k && k < i && j >= 0;
                     const isCompare = compare && compare.t === k;
-                    if (isCompare && result === 'shift') color = COLORS.notFound;
-                    else if (isCompare && result === 'match') color = COLORS.found;
+                    if (isCompare) color = result === 'mismatch' ? COLORS.notFound : COLORS.found;
                     else if (isMatched) color = COLORS.found;
                 }
                 renderer.drawRect(cellX(k), yMain, cellW, cellH, color, T[k]);
@@ -608,7 +367,7 @@
 
             /* ---- 模式串 P（旧位置虚影 → 右移） ---- */
             renderer.drawText('模式串 P', labelX, yPat + cellH / 2, '#888888', 12);
-            if (prevAlign !== null && prevAlign !== align) {
+            if (prevAlign !== undefined && prevAlign !== align) {
                 const ctx = renderer.ctx;
                 if (ctx) {
                     ctx.setLineDash([3, 3]);
@@ -627,16 +386,13 @@
             for (let k = 0; k < m; k++) {
                 let color = COLORS.default;
                 if (phase === 'build-next') {
-                    if (compare) {
-                        if (compare.p === k || compare.pj === k) {
-                            color = result === 'compute-done' ? COLORS.found : COLORS.active;
-                        }
+                    if (compare && (compare.p === k || compare.pj === k)) {
+                        color = result === 'compute-done' ? COLORS.found : COLORS.active;
                     }
                 } else if (j >= 0) {
                     const isMatched = k < j;
                     const isCompare = compare && compare.p === k;
-                    if (isCompare && result === 'shift') color = COLORS.notFound;
-                    else if (isCompare && result === 'match') color = COLORS.found;
+                    if (isCompare) color = result === 'mismatch' ? COLORS.notFound : COLORS.found;
                     else if (isMatched) color = COLORS.found;
                 }
                 renderer.drawRect(cellX(align + k), yPat, cellW, cellH, color, P[k]);
@@ -647,10 +403,13 @@
                 if (j >= 0 && j < m) {
                     renderer.drawText('▲ j', cx(align + j), yPat + cellH + 22, COLORS.active, 11);
                 } else if (j < 0) {
-                    renderer.drawText('▲ j = -1', cx(align), yPat + cellH + 22, COLORS.notFound, 11);
+                    renderer.drawText('▲ j = -1', cx(align - 1), yPat + cellH + 22, COLORS.notFound, 11);
                 }
-            } else if (phase === 'build-next' && step.j !== undefined && step.j >= 1) {
-                renderer.drawText('▲ j', cx(step.j), yPat + cellH + 22, COLORS.active, 11);
+            } else if (j < m) {
+                renderer.drawText('▲ j', cx(j), yPat + cellH + 22, COLORS.active, 11);
+                if (step.k >= 0 && step.k !== null) {
+                    renderer.drawText('▲ k', cx(step.k), yPat - 12, COLORS.active, 11);
+                }
             }
 
             /* ---- next 特征向量行 ---- */
@@ -659,15 +418,11 @@
             for (let k = 0; k < m; k++) {
                 const known = k < nextComputed;
                 let color = '#eef1f5';
-                let text = known ? String(next[k]) : '?';
+                const text = known ? String(next[k]) : '?';
                 if (phase === 'build-next' && result === 'compute-done' && k === nextComputed - 1) {
                     color = COLORS.found;
-                } else if (phase === 'build-next' && compare && (compare.p === k || compare.pj === k)) {
-                    color = COLORS.active;
-                } else if (phase === 'match' && result === 'shift' && k === j) {
-                    color = COLORS.notFound;
-                } else if (phase === 'match' && j >= 0 && k === j) {
-                    color = COLORS.active;
+                } else if (k === step.readNext) {
+                    color = phase === 'match' ? COLORS.notFound : COLORS.active;
                 }
                 renderer.drawRect(cellX(align + k), yNext, cellW, nextH, color, text);
             }

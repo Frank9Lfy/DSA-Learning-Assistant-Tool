@@ -14,18 +14,12 @@ const TeachView = (() => {
   let searchKeyword = '';
 
   // 小测会话状态（每换一步重置）
-  let quizState = null; // { selected: -1, answered: bool, correct: bool, skipped: bool }
+  let quizState = null; // { selected: -1, correct: bool, skipped: bool }
   // 本次学习中未掌握（跳过）的步骤下标
   let sessionWeak = [];
   // 「已恢复到上次的学习进度」每门课每次页面会话只提示一次：
   // 连续点开多门有进度的课程时不再逐个弹提示（toast 堆叠）
   const resumeToastShown = new Set();
-
-  /* ---------------- 进度工具 ---------------- */
-
-  function getLessonProgress(lessonId) {
-    return LessonPlayer.getLessonProgress(lessonId);
-  }
 
   /* ---------------- 课程列表 ---------------- */
 
@@ -33,7 +27,8 @@ const TeachView = (() => {
     const container = DOM.$('#lesson-selector');
     if (!container) return;
 
-    const stats = LessonPlayer.getStats();
+    const progress = LessonPlayer.getProgress();
+    const stats = LessonPlayer.getStats(progress);
     const kw = searchKeyword.trim().toLowerCase();
 
     let html = `
@@ -63,7 +58,7 @@ const TeachView = (() => {
       const ch = (typeof CHAPTERS !== 'undefined' ? CHAPTERS : []).find(c => c.id === chId);
       html += `<li class="lesson-group">${ch ? ch.icon + ' ' + ch.title : chId}</li>`;
       items.forEach(item => {
-        const p = getLessonProgress(item.id);
+        const p = progress[item.id];
         let badge;
         if (p && p.done) badge = '<span class="lesson-badge lesson-badge-done">✓</span>';
         else if (p && p.step > 0) badge = `<span class="lesson-badge">${p.step + 1}/${item.stepCount}</span>`;
@@ -122,7 +117,7 @@ const TeachView = (() => {
   }
 
   function renderQuiz(quiz, stepIndex) {
-    const disabled = quizState && (quizState.correct || quizState.skipped);
+    const disabled = quizUnlocked();
     const opts = quiz.options.map((opt, i) => {
       let cls = 'lesson-quiz-opt';
       if (quizState && quizState.selected === i && !quizState.correct) cls += ' selected';
@@ -214,7 +209,7 @@ const TeachView = (() => {
   }
 
   function resetQuizState() {
-    quizState = { selected: -1, answered: false, correct: false, skipped: false };
+    quizState = { selected: -1, correct: false, skipped: false };
   }
 
   function bindQuizEvents(box, quiz) {
@@ -234,8 +229,7 @@ const TeachView = (() => {
    * 评定当前选中的选项（点击选项或按 Enter 时调用）
    */
   function evaluateOption(box, quiz) {
-    if (!quizState || quizState.selected < 0) return;
-    if (quizState.correct || quizState.skipped) return;
+    if (!quizState || quizState.selected < 0 || quizUnlocked()) return;
 
     const idx = quizState.selected;
     const options = DOM.$$('.lesson-quiz-opt', box);
@@ -243,7 +237,6 @@ const TeachView = (() => {
 
     options.forEach(b => b.classList.remove('selected', 'wrong'));
     options[idx].classList.add('selected');
-    quizState.answered = true;
 
     if (idx === quiz.answer) {
       quizState.correct = true;
@@ -265,7 +258,7 @@ const TeachView = (() => {
   }
 
   function skipQuiz(box, quiz) {
-    if (quizState.correct || quizState.skipped) return;
+    if (quizUnlocked()) return;
     quizState.skipped = true;
     sessionWeak.push(currentStep);
     const feedback = DOM.$('.lesson-quiz-feedback', box);
@@ -345,7 +338,7 @@ const TeachView = (() => {
     resetQuizState();
 
     // 进度恢复（重新学习时不恢复）
-    const p = getLessonProgress(lessonId);
+    const p = LessonPlayer.getLessonProgress(lessonId);
     const total = LessonPlayer.getStepCount(lessonId);
     if (!forceRestart && p && !p.done && typeof p.step === 'number' && p.step < total) {
       currentStep = p.step;
@@ -426,7 +419,7 @@ const TeachView = (() => {
       nextStep();
     } else if (e.key === 'Enter' && !isCompletePage) {
       const step = LessonPlayer.getStep(currentLessonId, currentStep);
-      if (step && step.interaction && quizState && !quizState.correct && !quizState.skipped) {
+      if (step && step.interaction && quizState && !quizUnlocked()) {
         const box = DOM.$('.lesson-quiz', player);
         if (box && quizState.selected >= 0) {
           e.preventDefault();
@@ -436,7 +429,7 @@ const TeachView = (() => {
     } else if (/^[1-4]$/.test(e.key) && !isCompletePage) {
       // 数字键 1-4：仅选中（高亮），Enter 确认
       const step = LessonPlayer.getStep(currentLessonId, currentStep);
-      if (step && step.interaction && quizState && !quizState.correct && !quizState.skipped) {
+      if (step && step.interaction && quizState && !quizUnlocked()) {
         const idx = parseInt(e.key) - 1;
         if (idx < step.interaction.options.length) {
           quizState.selected = idx;
